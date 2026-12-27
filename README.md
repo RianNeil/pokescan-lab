@@ -12,11 +12,9 @@ Ezra's school STEM project: build a camera tool that takes a Pokémon card pictu
 
 ## Current stage
 
-The Raspberry Pi is set up with the official 64-bit Raspberry Pi OS. Python 3.13.5, SSH, the Arducam OV5647 camera, the GitHub clone, and a basic Python photo capture have been checked. [TOW-20](https://linear.app/towerb/issue/TOW-20/confirm-hardware-and-scanner-target), [TOW-31](https://linear.app/towerb/issue/TOW-31/install-raspberry-pi-os-and-check-the-camera), [TOW-19](https://linear.app/towerb/issue/TOW-19/choose-initial-card-scope-and-reference-data), and [TOW-16](https://linear.app/towerb/issue/TOW-16/capture-and-save-a-test-photo-from-python) are complete.
+The Raspberry Pi is set up with the official 64-bit Raspberry Pi OS, Python, SSH, an Arducam OV5647 camera, and the project repository. It can capture cards and run a local scanner page. The current visual matcher compares a starter library of ten card references and shows up to three guesses.
 
-The photo test proved that the Pi can save a picture. It did not identify the card. The local reference-image index, image preprocessing, card matching, database, and presentation screen still need to be built. The camera is not mounted yet; that later improvement is tracked in [TOW-34](https://linear.app/towerb/issue/TOW-34/mount-the-camera-and-improve-card-framing).
-
-Current unblocked coding tasks are [TOW-21: Build reference-image index](https://linear.app/towerb/issue/TOW-21/build-reference-image-index), [TOW-25: Implement image preprocessing](https://linear.app/towerb/issue/TOW-25/implement-image-preprocessing), and [TOW-26: Create SQLite schema](https://linear.app/towerb/issue/TOW-26/create-sqlite-schema-for-cards-and-scans). TOW-21 uses the card records chosen from TCGdex to build a local library the scanner can use; looking up cards in TCGdex alone does not complete TOW-21.
+The science-fair goal is to identify the exact printing, including set and collector number. The current visual matcher is only a baseline and has sometimes ranked the wrong printing first. It does not yet support adding more references from the screen. Mission-critical work is tracked in [TOW-22](https://linear.app/towerb/issue/TOW-22/implement-baseline-card-matching), [TOW-55](https://linear.app/towerb/issue/TOW-55/use-set-and-collector-number-to-distinguish-card-printings), [TOW-57](https://linear.app/towerb/issue/TOW-57/store-exact-card-printings-and-picture-vectors-offline), and [TOW-58](https://linear.app/towerb/issue/TOW-58/let-ezra-add-cards-and-teach-the-local-library). Automatic Pi startup is tracked in [TOW-56](https://linear.app/towerb/issue/TOW-56/make-the-pi-scanner-start-by-itself-for-the-science-fair), followed by the full offline rehearsal in [TOW-32](https://linear.app/towerb/issue/TOW-32/pre-event-rehearsal-cold-boot-and-scan-with-wi-fi-off).
 
 ## Download the selected card references
 
@@ -72,13 +70,33 @@ The design preview at `design/tow-54-scanner-mockup.html` is only a drawing. The
 
 The original stays in `test-images/test-card.jpg`; the cleaned copy stays in `data/preprocessed/test-card-cleaned.jpg`. Both folders are ignored by Git, so the photos stay on the Pi.
 
+## Make the scanner start with the Pi (TOW-56)
+
+After the one-time setup, the Pi starts the local Python app and opens the scanner page full-screen when the Raspberry Pi OS desktop starts. The camera stays on the Pi, and the event does not need a Mac, Termius, or Wi-Fi.
+
+While the Pi has internet, download the currently selected ten card pictures and run matching once so the model and card vectors are saved locally. Then install the startup setup:
+
+```bash
+cd ~/pokescan-lab
+python3 scripts/download_reference_cards.py
+source .venv/bin/activate
+python -c "from pokescan.card_matching import get_matcher; get_matcher(); print('Offline card matching is ready')"
+./scripts/install_pi_autostart.sh
+```
+
+The installer asks for the Pi account's sudo password once. It enables the Python app service, adds Chromium to the Raspberry Pi OS desktop startup, and puts a **PokéScan Scanner** backup icon on the desktop. Then restart the Pi to check the automatic startup. See [the one-time setup and recovery guide](docs/pi-autostart.md) for the Wi-Fi-off rehearsal and troubleshooting steps.
+
+Raspberry Pi OS with Desktop normally signs into the desktop automatically. If this was changed, enable **Desktop Auto Login** in Raspberry Pi Control Centre under **Preferences → Control Centre → System** so the browser can open after power-on. Anyone with physical access can use that local Pi account; use this only for the dedicated scanner device.
+
 ## First card-matching experiment (TOW-22)
 
-Card matching uses **MobileNetV2 1.0 int8**, a small pretrained image model from the [ONNX Model Zoo](https://github.com/onnx/models/blob/main/validated/vision/classification/mobilenet/README.md). The model is Apache 2.0 licensed. [ONNX Runtime's CPU package](https://onnxruntime.ai/docs/get-started/with-python.html) has a CPython 3.13 Linux ARM64 wheel, which fits this Pi's 64-bit OS and Python. We are not training a model. MobileNet was taught to recognize everyday ImageNet categories, not individual Pokémon cards. For this first experiment, its 1,000 output scores become a compact image fingerprint. We compare fingerprints with cosine similarity: a larger score means the model thinks two pictures are more alike. The score is a ranking clue, not a probability or a promise that the guess is right.
+Card matching uses **MobileNetV2 1.0 int8**, a small pretrained image model from the [ONNX Model Zoo](https://github.com/onnx/models/blob/main/validated/vision/classification/mobilenet/README.md). The model is Apache 2.0 licensed. [ONNX Runtime's CPU package](https://onnxruntime.ai/docs/get-started/with-python.html) has a CPython 3.13 Linux ARM64 wheel, which fits this Pi's 64-bit OS and Python. We are not training a new model. MobileNet was taught to recognize everyday ImageNet categories, not individual Pokémon cards. For this first experiment, its 1,000 output scores become a compact image vector. We compare vectors with cosine similarity: a larger score means the model thinks two pictures are more alike. The score is a ranking clue, not a probability or a promise that the guess is right.
 
-The app makes cleaned copies of the ten references using `preprocess_card_image(..., detect_card=False)`. A scan uses the same existing cleanup with card-edge detection. Both are resized to 224 × 224 RGB, scaled to 0–1, and normalized with ImageNet's standard channel means and deviations. The model runs on `CPUExecutionProvider` with two inference threads. Its weights and saved reference fingerprints are kept in the ignored `data/reference_library/` folder. The model downloads the first time matching starts, so the Pi needs internet for that first run; later matches use the local files.
+Adding a card reference means saving the exact card printing's details and one or more example pictures, then making vectors with the same pretrained model. A correction must not silently overwrite the model or older examples. The goal is for two printings of the same Pokémon to stay separate by set and collector number. TOW-55 tests printed set/number text as an extra clue; TOW-57 and TOW-58 cover the local library and Ezra's add/correct screen.
 
-After updating the Pi and installing `requirements.txt`, download the ten reference pictures if needed, then start the app as described above. The first capture may take longer while the model downloads and the ten fingerprints are made. Later captures show up to three card guesses, their cosine scores, and the photo-matching time. The saved fingerprint file includes the model name, settings, model checksum, and checksums for the reference pictures so it can be rebuilt when any of those change.
+The app makes cleaned copies of the ten references using `preprocess_card_image(..., detect_card=False)`. A scan uses the same existing cleanup with card-edge detection. Both are resized to 224 × 224 RGB, scaled to 0–1, and normalized with ImageNet's standard channel means and deviations. The model runs on `CPUExecutionProvider` with two inference threads. Its model file is kept under the ignored `data/reference_library/` folder; card details, picture checksums, and vectors are saved in the ignored `data/pokescan.sqlite3` database. The model downloads the first time matching starts, so the Pi needs internet for that first run; later matches use the local files.
+
+After updating the Pi and installing `requirements.txt`, download the ten reference pictures if needed, then start the app as described above. The first capture may take longer while the model downloads and vectors are made for new local reference pictures. Later captures compare the new photo with all active local reference vectors and show up to three exact-card guesses with their set, collector number, cosine score, and photo-matching time. Each saved vector records the model and settings checksums so it can be rebuilt if the model or settings change.
 
 To compare several sample photos with known cards, save the photos locally on the Pi, then run (repeat `--expected-id` in the same order as the photo paths):
 

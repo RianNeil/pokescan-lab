@@ -18,13 +18,22 @@ import numpy as np
 
 from pokescan.image_preprocessing import preprocess_card_image, read_image
 from pokescan.reference_cards import DEFAULT_INDEX_PATH, load_reference_cards
+from pokescan.storage import (
+    DEFAULT_DATABASE_PATH,
+    PROJECT_ROOT,
+    initialize_database,
+    load_card_reference_records,
+    register_card_reference,
+    save_card_reference_embedding,
+    upsert_card_record,
+)
 
 
 MODEL_NAME = "ONNX Model Zoo MobileNetV2-1.0-int8 (ImageNet)"
 MODEL_URL = "https://github.com/onnx/models/raw/main/validated/vision/classification/mobilenet/model/mobilenetv2-12-int8.onnx"
 MODEL_PATH = DEFAULT_INDEX_PATH.parent / "models" / "mobilenetv2-1.0-int8.onnx"
-EMBEDDINGS_PATH = DEFAULT_INDEX_PATH.parent / "embeddings.json"
 INPUT_SIZE = 224
+VECTOR_SIZE = 1000
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
 MODEL_SETTINGS = {
@@ -66,14 +75,14 @@ def _get_model(model_path: Path = MODEL_PATH) -> Path:
 
 
 class CardMatcher:
-    """Create reference fingerprints once, then rank a processed card photo."""
+    """Cache local reference vectors in SQLite and rank processed card photos."""
 
     def __init__(
         self,
         *,
         index_path: Path = DEFAULT_INDEX_PATH,
         model_path: Path = MODEL_PATH,
-        embeddings_path: Path = EMBEDDINGS_PATH,
+        database_path: Path = DEFAULT_DATABASE_PATH,
     ) -> None:
         try:
             import onnxruntime as ort
@@ -81,8 +90,12 @@ class CardMatcher:
             raise RuntimeError("Card matching needs ONNX Runtime. Install the project requirements first.") from error
 
         self.index_path = index_path
-        self.embeddings_path = embeddings_path
+        self.database_path = database_path
         self.model_path = _get_model(model_path)
+        self.model_sha256 = _sha256(self.model_path)
+        self.settings_sha256 = hashlib.sha256(
+            json.dumps(MODEL_SETTINGS, sort_keys=True).encode("utf-8")
+        ).hexdigest()
         options = ort.SessionOptions()
         options.intra_op_num_threads = MODEL_SETTINGS["onnx_runtime_intra_op_threads"]
         self.session = ort.InferenceSession(
@@ -92,7 +105,11 @@ class CardMatcher:
         )
         self.input_name = self.session.get_inputs()[0].name
         self.output_name = self.session.get_outputs()[0].name
-        self.references = self._load_or_build_references()
+        initialize_database(self.database_path)
+        self.references: list[dict[str, Any]] = []
+        self.reference_vectors = np.empty((0, VECTOR_SIZE), dtype=np.float32)
+        self.reference_library_version = "empty"
+        self.refresh_reference_library()
 
     def _embed(self, image: np.ndarray) -> np.ndarray:
         resized = cv2.resize(image, (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_AREA)
@@ -101,81 +118,196 @@ class CardMatcher:
         tensor = np.transpose(normalized, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
         scores = self.session.run([self.output_name], {self.input_name: tensor})[0].reshape(-1)
         length = float(np.linalg.norm(scores))
-        if not np.isfinite(scores).all() or length == 0:
+        if scores.size != VECTOR_SIZE or not np.isfinite(scores).all() or length == 0:
             raise ValueError("The image model returned an unusable image fingerprint.")
         return scores / length
 
-    def _load_or_build_references(self) -> list[dict[str, Any]]:
-        cards = load_reference_cards(self.index_path)
-        if len(cards) != 10:
-            raise ValueError(f"TOW-22 expects 10 saved reference cards, but found {len(cards)}.")
+    @staticmethod
+    def _stored_path(path: Path) -> str:
+        resolved = path.resolve()
+        try:
+            return resolved.relative_to(PROJECT_ROOT).as_posix()
+        except ValueError:
+            return str(resolved)
 
-        current_fingerprints = {
-            card["id"]: _sha256(self.index_path.parent / card["local_image"])
-            for card in cards
-        }
-        cached: dict[str, Any] = {}
-        if self.embeddings_path.is_file():
-            try:
-                cached = json.loads(self.embeddings_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                cached = {}
+    @staticmethod
+    def _resolved_path(path_text: str) -> Path:
+        path = Path(path_text)
+        return path if path.is_absolute() else PROJECT_ROOT / path
 
-        cache_is_current = (
-            cached.get("model_name") == MODEL_NAME
-            and cached.get("model_sha256") == _sha256(self.model_path)
-            and cached.get("settings") == MODEL_SETTINGS
-            and cached.get("reference_sha256") == current_fingerprints
-            and isinstance(cached.get("embeddings"), dict)
-            and set(cached["embeddings"]) == set(current_fingerprints)
+    def _sync_index_references(self) -> None:
+        """Import the downloaded starter index without removing manual card records."""
+        if not self.index_path.is_file():
+            return
+
+        for card in load_reference_cards(self.index_path):
+            card_id = str(card["id"])
+            image_path = (self.index_path.parent / str(card["local_image"])).resolve()
+            if not image_path.is_file():
+                raise FileNotFoundError(
+                    f"Local reference image is missing for {card.get('name', card_id)}: {image_path}"
+                )
+
+            name = str(card.get("name") or card.get("tcgdex_name") or card_id)
+            set_name = str(card.get("set") or card.get("tcgdex_set") or "Unknown set")
+            collector_number = str(card.get("number") or card.get("tcgdex_local_id") or "Unknown")
+            language = str(card.get("language") or "en")
+            stored_path = self._stored_path(image_path)
+            source = str(card.get("source") or "TCGdex")
+            image_sha256 = _sha256(image_path)
+
+            upsert_card_record(
+                card_id=card_id,
+                name=name,
+                set_name=set_name,
+                collector_number=collector_number,
+                language=language,
+                reference_image_path=stored_path,
+                reference_image_source=source,
+                database_path=self.database_path,
+            )
+            register_card_reference(
+                card_id=card_id,
+                image_path=stored_path,
+                image_sha256=image_sha256,
+                image_source=source,
+                image_source_url=card.get("download_url") or card.get("reference_image_source"),
+                database_path=self.database_path,
+            )
+
+    def _import_legacy_json_vectors(self, references: list[dict[str, Any]]) -> None:
+        """Migrate matching vectors from the earlier ignored JSON cache when possible."""
+        legacy_path = self.index_path.parent / "embeddings.json"
+        if not legacy_path.is_file():
+            return
+        try:
+            cached = json.loads(legacy_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+
+        if (
+            not isinstance(cached, dict)
+            or cached.get("model_name") != MODEL_NAME
+            or cached.get("model_sha256") != self.model_sha256
+            or cached.get("settings") != MODEL_SETTINGS
+            or not isinstance(cached.get("embeddings"), dict)
+            or not isinstance(cached.get("reference_sha256"), dict)
+        ):
+            return
+
+        for reference in references:
+            if reference["vector_blob"] is not None:
+                continue
+            card_id = str(reference["card_id"])
+            if cached["reference_sha256"].get(card_id) != reference["image_sha256"]:
+                continue
+            vector_values = cached["embeddings"].get(card_id)
+            if not isinstance(vector_values, list):
+                continue
+            vector = np.asarray(vector_values, dtype="<f4")
+            if vector.size != VECTOR_SIZE or not np.isfinite(vector).all():
+                continue
+            save_card_reference_embedding(
+                reference_id=str(reference["reference_id"]),
+                model_name=MODEL_NAME,
+                model_sha256=self.model_sha256,
+                settings_sha256=self.settings_sha256,
+                vector_size=int(vector.size),
+                vector_blob=vector.tobytes(),
+                database_path=self.database_path,
+            )
+
+    def refresh_reference_library(self) -> None:
+        """Load new local references and build any missing vectors on this device."""
+        self._sync_index_references()
+        reference_records = load_card_reference_records(
+            model_sha256=self.model_sha256,
+            settings_sha256=self.settings_sha256,
+            database_path=self.database_path,
         )
-        if cache_is_current:
-            vectors = cached["embeddings"]
-        else:
-            vectors = {}
-            for card in cards:
-                image_path = self.index_path.parent / card["local_image"]
-                image = read_image(image_path)
-                cleaned = preprocess_card_image(image, detect_card=False).image
-                vectors[card["id"]] = self._embed(cleaned).tolist()
-            self.embeddings_path.parent.mkdir(parents=True, exist_ok=True)
-            saved = {
-                "model_name": MODEL_NAME,
-                "model_url": MODEL_URL,
-                "model_sha256": _sha256(self.model_path),
-                "settings": MODEL_SETTINGS,
-                "reference_sha256": current_fingerprints,
-                "embeddings": vectors,
-            }
-            self.embeddings_path.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+        if not reference_records:
+            raise ValueError(
+                "No local card reference pictures are saved. Download or add card references before matching."
+            )
+        self._import_legacy_json_vectors(reference_records)
+        reference_records = load_card_reference_records(
+            model_sha256=self.model_sha256,
+            settings_sha256=self.settings_sha256,
+            database_path=self.database_path,
+        )
 
-        return [
-            {**card, "embedding": np.asarray(vectors[card["id"]], dtype=np.float32)}
-            for card in cards
-        ]
+        for reference in reference_records:
+            if reference["vector_blob"] is not None:
+                continue
+            image_path = self._resolved_path(str(reference["image_path"]))
+            image = read_image(image_path)
+            cleaned = preprocess_card_image(image, detect_card=False).image
+            vector = self._embed(cleaned).astype("<f4", copy=False)
+            save_card_reference_embedding(
+                reference_id=str(reference["reference_id"]),
+                model_name=MODEL_NAME,
+                model_sha256=self.model_sha256,
+                settings_sha256=self.settings_sha256,
+                vector_size=int(vector.size),
+                vector_blob=vector.tobytes(),
+                database_path=self.database_path,
+            )
+
+        reference_records = load_card_reference_records(
+            model_sha256=self.model_sha256,
+            settings_sha256=self.settings_sha256,
+            database_path=self.database_path,
+        )
+        references: list[dict[str, Any]] = []
+        vectors: list[np.ndarray] = []
+        for reference in reference_records:
+            vector = np.frombuffer(reference["vector_blob"], dtype="<f4")
+            if (
+                vector.size != int(reference["vector_size"])
+                or vector.size != VECTOR_SIZE
+                or not np.isfinite(vector).all()
+            ):
+                raise ValueError(f"The saved image vector is invalid for card {reference['card_id']}.")
+            references.append(reference)
+            vectors.append(vector)
+
+        self.references = references
+        self.reference_vectors = np.vstack(vectors).astype(np.float32, copy=False)
+        version_source = "\n".join(
+            f"{reference['reference_id']}:{reference['image_sha256']}"
+            for reference in references
+        )
+        self.reference_library_version = hashlib.sha256(version_source.encode("utf-8")).hexdigest()[:16]
 
     def match_processed_image(self, image: np.ndarray, *, limit: int = 3) -> dict[str, Any]:
         """Rank an already-cleaned OpenCV image. Scores are cosine similarity."""
         if limit < 1:
             raise ValueError("limit must be at least 1")
+        if not self.references:
+            self.refresh_reference_library()
         started = time.perf_counter()
         query_embedding = self._embed(image)
-        results = []
-        for card in self.references:
-            score = float(np.dot(query_embedding, card["embedding"]))
-            results.append(
-                {
-                    "id": card["id"],
-                    "name": card["name"],
-                    "set": card.get("set"),
-                    "number": card.get("number"),
-                    "score": round(score, 4),
-                }
-            )
+        scores = self.reference_vectors @ query_embedding
+        best_by_card: dict[str, dict[str, Any]] = {}
+        for reference, score_value in zip(self.references, scores, strict=True):
+            card_id = str(reference["card_id"])
+            score = float(score_value)
+            if card_id in best_by_card and score <= best_by_card[card_id]["score"]:
+                continue
+            best_by_card[card_id] = {
+                "id": card_id,
+                "name": reference["name"],
+                "set": reference["set_name"],
+                "number": reference["collector_number"],
+                "language": reference["language"],
+                "score": round(score, 4),
+            }
+        results = list(best_by_card.values())
         results.sort(key=lambda guess: (-guess["score"], guess["id"]))
         return {
             "model": MODEL_NAME,
             "similarity": MODEL_SETTINGS["similarity"],
+            "reference_library_version": self.reference_library_version,
             "matching_ms": round((time.perf_counter() - started) * 1000, 1),
             "guesses": results[: min(limit, 3)],
         }
@@ -191,7 +323,7 @@ _default_matcher: CardMatcher | None = None
 
 
 def get_matcher() -> CardMatcher:
-    """Load the model and ten local reference fingerprints once per app process."""
+    """Load the model and local card-reference vectors once per app process."""
     global _default_matcher
     if _default_matcher is None:
         _default_matcher = CardMatcher()
