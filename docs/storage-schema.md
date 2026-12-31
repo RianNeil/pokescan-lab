@@ -76,4 +76,4 @@ At match time, the app loads the active vectors into a NumPy matrix and compares
 
 The version 2 table definitions and connection setup are in `pokescan/storage.py`. Version 2 adds reference-picture and vector tables while keeping existing version 1 scans. The database file is not committed. `PRAGMA user_version` records the schema version.
 
-The current matcher imports the downloaded starter index into SQLite and creates missing vectors locally. TOW-58 adds Ezra's screen for adding cards and approving a corrected scan as another example. Saving a scan and its final choice is TOW-10.
+The matcher imports the downloaded starter index into SQLite and creates missing vectors locally. The local page also lists saved exact printings, records each scan and its top guesses, and lets Ezra confirm or correct a result. If Ezra approves the scan as an example, the app saves a separate reference picture and its vector; older examples stay active. Manual card entry is available offline. Online TCGdex search and removing a bad reference picture remain later TOW-58 work.

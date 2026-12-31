@@ -245,6 +245,167 @@ def load_card_reference_records(
         connection.close()
 
 
+def load_card_library_records(
+    database_path: Path = DEFAULT_DATABASE_PATH,
+) -> list[dict[str, Any]]:
+    """List exact card printings that have at least one active local picture."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        rows = connection.execute(
+            """
+            SELECT
+                card.card_id,
+                card.name,
+                card.set_name,
+                card.collector_number,
+                card.language,
+                COUNT(reference.reference_id) AS reference_count,
+                MIN(reference.reference_id) AS preview_reference_id
+            FROM cards AS card
+            JOIN card_reference_images AS reference
+                ON reference.card_id = card.card_id
+                AND reference.is_active = 1
+            GROUP BY
+                card.card_id,
+                card.name,
+                card.set_name,
+                card.collector_number,
+                card.language
+            ORDER BY lower(card.name), lower(card.set_name), card.collector_number
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def get_active_card_reference_path(
+    reference_id: str,
+    database_path: Path = DEFAULT_DATABASE_PATH,
+) -> str | None:
+    """Find a saved picture path by its active library-reference ID."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT image_path
+            FROM card_reference_images
+            WHERE reference_id = ? AND is_active = 1
+            """,
+            (reference_id,),
+        ).fetchone()
+        return str(row["image_path"]) if row else None
+    finally:
+        connection.close()
+
+
+def save_scan_result(
+    *,
+    scan_id: str,
+    original_photo_path: str,
+    cleaned_photo_path: str,
+    card_edge_found: bool,
+    matching_method: str,
+    matching_version: str,
+    reference_library_version: str,
+    matching_ms: float,
+    candidates: list[dict[str, Any]],
+    database_path: Path = DEFAULT_DATABASE_PATH,
+) -> None:
+    """Keep this scan and its top guesses so Ezra can confirm or correct it."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        connection.execute(
+            """
+            INSERT INTO scans (
+                scan_id, captured_at, original_photo_path, cleaned_photo_path,
+                card_edge_found, result_status, matching_method, matching_version,
+                reference_library_version, matching_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                scan_id,
+                datetime.now(timezone.utc).isoformat(),
+                original_photo_path,
+                cleaned_photo_path,
+                int(card_edge_found),
+                "matched" if candidates else "no_match",
+                matching_method,
+                matching_version,
+                reference_library_version,
+                matching_ms,
+            ),
+        )
+        connection.executemany(
+            """
+            INSERT INTO scan_candidates (scan_id, rank, card_id, similarity)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (scan_id, rank, str(candidate["id"]), float(candidate["score"]))
+                for rank, candidate in enumerate(candidates[:3], start=1)
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def load_scan_for_selection(
+    scan_id: str,
+    database_path: Path = DEFAULT_DATABASE_PATH,
+) -> dict[str, Any] | None:
+    """Load the saved photo path and first guess for a scan."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT scan.cleaned_photo_path,
+                   (SELECT candidate.card_id
+                    FROM scan_candidates AS candidate
+                    WHERE candidate.scan_id = scan.scan_id AND candidate.rank = 1) AS top_card_id
+            FROM scans AS scan
+            WHERE scan.scan_id = ?
+            """,
+            (scan_id,),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+def save_scan_selection(
+    *,
+    scan_id: str,
+    card_id: str,
+    selection_kind: str,
+    database_path: Path = DEFAULT_DATABASE_PATH,
+) -> None:
+    """Save Ezra's confirmed or corrected exact card printing for one scan."""
+    if selection_kind not in {"confirmed", "corrected"}:
+        raise ValueError("selection_kind must be confirmed or corrected")
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE scans
+            SET final_card_id = ?, selection_kind = ?, selected_at = ?
+            WHERE scan_id = ?
+            """,
+            (card_id, selection_kind, datetime.now(timezone.utc).isoformat(), scan_id),
+        )
+        if cursor.rowcount == 0:
+            raise KeyError("That scan was not found.")
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def save_card_reference_embedding(
     *,
     reference_id: str,

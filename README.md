@@ -12,9 +12,9 @@ Ezra's school STEM project: build a camera tool that takes a Pokémon card pictu
 
 ## Current stage
 
-The Raspberry Pi is set up with the official 64-bit Raspberry Pi OS, Python, SSH, an Arducam OV5647 camera, and the project repository. It can capture cards and run a local scanner page. The current visual matcher compares a starter library of ten card references and shows up to three guesses.
+The Raspberry Pi is set up with the official 64-bit Raspberry Pi OS, Python, SSH, an Arducam OV5647 camera, and the project repository. It can capture cards and run a local scanner page. The visual matcher compares saved card references and shows up to three guesses. The local page can browse the library, save a confirmed or corrected choice, and add a manually identified card from the current scan.
 
-The science-fair goal is to identify the exact printing, including set and collector number. The current visual matcher is only a baseline and has sometimes ranked the wrong printing first. It does not yet support adding more references from the screen. Mission-critical work is tracked in [TOW-22](https://linear.app/towerb/issue/TOW-22/implement-baseline-card-matching), [TOW-55](https://linear.app/towerb/issue/TOW-55/use-set-and-collector-number-to-distinguish-card-printings), [TOW-57](https://linear.app/towerb/issue/TOW-57/store-exact-card-printings-and-picture-vectors-offline), and [TOW-58](https://linear.app/towerb/issue/TOW-58/let-ezra-add-cards-and-teach-the-local-library). Automatic Pi startup is tracked in [TOW-56](https://linear.app/towerb/issue/TOW-56/make-the-pi-scanner-start-by-itself-for-the-science-fair), followed by the full offline rehearsal in [TOW-32](https://linear.app/towerb/issue/TOW-32/pre-event-rehearsal-cold-boot-and-scan-with-wi-fi-off).
+The science-fair goal is to identify the exact printing, including set and collector number. The current visual matcher is still a baseline and has sometimes ranked the wrong printing first. Adding a card saves an approved picture and its vector locally; it does not retrain the model. Online TCGdex search and removing a bad saved example remain future parts of [TOW-58](https://linear.app/towerb/issue/TOW-58/let-ezra-add-cards-and-teach-the-local-library). Other mission-critical work is tracked in [TOW-22](https://linear.app/towerb/issue/TOW-22/implement-baseline-card-matching), [TOW-55](https://linear.app/towerb/issue/TOW-55/use-set-and-collector-number-to-distinguish-card-printings), and [TOW-57](https://linear.app/towerb/issue/TOW-57/store-exact-card-printings-and-picture-vectors-offline). Automatic Pi startup is tracked in [TOW-56](https://linear.app/towerb/issue/TOW-56/make-the-pi-scanner-start-by-itself-for-the-science-fair), followed by the full offline rehearsal in [TOW-32](https://linear.app/towerb/issue/TOW-32/pre-event-rehearsal-cold-boot-and-scan-with-wi-fi-off).
 
 ## Download the selected card references
 
@@ -64,11 +64,11 @@ source .venv/bin/activate
 python -m pokescan
 ```
 
-Leave that Terminal window open. In the Pi's web browser, open <http://127.0.0.1:8000>. Put one card in front of the camera and click **Take picture**. The page shows the camera photo, the cleaned-up copy, and up to three card guesses with similarity scores. Click the button again to take another picture. To stop the app, go back to Terminal and press Control-C.
+Leave that Terminal window open. In the Pi's web browser, open <http://127.0.0.1:8000>. Put one card in front of the camera and click **Take picture**. The page shows the camera photo, the cleaned-up copy, and up to three card guesses with similarity scores. Confirm the best guess, correct it by choosing a saved printing, or open **Local card library**. After taking a picture, **Add scanned card** lets Ezra enter the exact printing details and save the current picture as a local example. Click **Take picture** again to scan another card. To stop the app, go back to Terminal and press Control-C.
 
 The design preview at `design/tow-54-scanner-mockup.html` is only a drawing. The working screen is the matching PokéScan page served by the Python app at `http://127.0.0.1:8000/`. On a Mac, the screen can open, but the real camera button works only when the app is running on the Pi.
 
-The original stays in `test-images/test-card.jpg`; the cleaned copy stays in `data/preprocessed/test-card-cleaned.jpg`. Both folders are ignored by Git, so the photos stay on the Pi.
+The current original stays in `test-images/test-card.jpg`; the current cleaned copy stays in `data/preprocessed/test-card-cleaned.jpg`. Scan history and added card pictures are kept under `data/scans/` and `data/card_references/`. These local image folders and the SQLite database are ignored by Git, so the photos stay on the Pi.
 
 ## Make the scanner start with the Pi (TOW-56)
 

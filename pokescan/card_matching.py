@@ -58,6 +58,53 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def sync_reference_index(
+    index_path: Path = DEFAULT_INDEX_PATH,
+    database_path: Path = DEFAULT_DATABASE_PATH,
+) -> None:
+    """Import saved starter-card details and pictures without loading the model."""
+    if not index_path.is_file():
+        return
+
+    for card in load_reference_cards(index_path):
+        card_id = str(card["id"])
+        image_path = (index_path.parent / str(card["local_image"])).resolve()
+        if not image_path.is_file():
+            raise FileNotFoundError(
+                f"Local reference image is missing for {card.get('name', card_id)}: {image_path}"
+            )
+
+        name = str(card.get("name") or card.get("tcgdex_name") or card_id)
+        set_name = str(card.get("set") or card.get("tcgdex_set") or "Unknown set")
+        collector_number = str(card.get("number") or card.get("tcgdex_local_id") or "Unknown")
+        language = str(card.get("language") or "en")
+        try:
+            stored_path = image_path.relative_to(PROJECT_ROOT).as_posix()
+        except ValueError:
+            stored_path = str(image_path)
+        source = str(card.get("source") or "TCGdex")
+        image_sha256 = _sha256(image_path)
+
+        upsert_card_record(
+            card_id=card_id,
+            name=name,
+            set_name=set_name,
+            collector_number=collector_number,
+            language=language,
+            reference_image_path=stored_path,
+            reference_image_source=source,
+            database_path=database_path,
+        )
+        register_card_reference(
+            card_id=card_id,
+            image_path=stored_path,
+            image_sha256=image_sha256,
+            image_source=source,
+            image_source_url=card.get("download_url") or card.get("reference_image_source"),
+            database_path=database_path,
+        )
+
+
 def _get_model(model_path: Path = MODEL_PATH) -> Path:
     if model_path.is_file():
         return model_path
@@ -137,43 +184,7 @@ class CardMatcher:
 
     def _sync_index_references(self) -> None:
         """Import the downloaded starter index without removing manual card records."""
-        if not self.index_path.is_file():
-            return
-
-        for card in load_reference_cards(self.index_path):
-            card_id = str(card["id"])
-            image_path = (self.index_path.parent / str(card["local_image"])).resolve()
-            if not image_path.is_file():
-                raise FileNotFoundError(
-                    f"Local reference image is missing for {card.get('name', card_id)}: {image_path}"
-                )
-
-            name = str(card.get("name") or card.get("tcgdex_name") or card_id)
-            set_name = str(card.get("set") or card.get("tcgdex_set") or "Unknown set")
-            collector_number = str(card.get("number") or card.get("tcgdex_local_id") or "Unknown")
-            language = str(card.get("language") or "en")
-            stored_path = self._stored_path(image_path)
-            source = str(card.get("source") or "TCGdex")
-            image_sha256 = _sha256(image_path)
-
-            upsert_card_record(
-                card_id=card_id,
-                name=name,
-                set_name=set_name,
-                collector_number=collector_number,
-                language=language,
-                reference_image_path=stored_path,
-                reference_image_source=source,
-                database_path=self.database_path,
-            )
-            register_card_reference(
-                card_id=card_id,
-                image_path=stored_path,
-                image_sha256=image_sha256,
-                image_source=source,
-                image_source_url=card.get("download_url") or card.get("reference_image_source"),
-                database_path=self.database_path,
-            )
+        sync_reference_index(self.index_path, self.database_path)
 
     def _import_legacy_json_vectors(self, references: list[dict[str, Any]]) -> None:
         """Migrate matching vectors from the earlier ignored JSON cache when possible."""
@@ -278,6 +289,42 @@ class CardMatcher:
             for reference in references
         )
         self.reference_library_version = hashlib.sha256(version_source.encode("utf-8")).hexdigest()[:16]
+
+    def add_reference_picture(
+        self,
+        *,
+        card_id: str,
+        image_path: Path,
+        image_source: str = "Pi scan approved by Ezra",
+        image_source_url: str | None = None,
+    ) -> str:
+        """Save one approved local picture and its vector for an existing printing."""
+        image_path = image_path.resolve()
+        if not image_path.is_file():
+            raise FileNotFoundError(f"The reference picture was not found: {image_path}")
+        image_sha256 = _sha256(image_path)
+        reference_id = register_card_reference(
+            card_id=card_id,
+            image_path=self._stored_path(image_path),
+            image_sha256=image_sha256,
+            image_source=image_source,
+            image_source_url=image_source_url,
+            database_path=self.database_path,
+        )
+        image = read_image(image_path)
+        cleaned = preprocess_card_image(image, detect_card=False).image
+        vector = self._embed(cleaned).astype("<f4", copy=False)
+        save_card_reference_embedding(
+            reference_id=reference_id,
+            model_name=MODEL_NAME,
+            model_sha256=self.model_sha256,
+            settings_sha256=self.settings_sha256,
+            vector_size=int(vector.size),
+            vector_blob=vector.tobytes(),
+            database_path=self.database_path,
+        )
+        self.refresh_reference_library()
+        return reference_id
 
     def match_processed_image(self, image: np.ndarray, *, limit: int = 3) -> dict[str, Any]:
         """Rank an already-cleaned OpenCV image. Scores are cosine similarity."""

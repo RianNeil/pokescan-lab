@@ -862,6 +862,196 @@
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
       }
+
+      .reference-chip {
+        appearance: none;
+        cursor: pointer;
+        font: inherit;
+        transition: transform .15s ease, box-shadow .15s ease;
+      }
+      .reference-chip:hover { transform: translateY(-2px); box-shadow: 0 5px 0 #aeb9cc; }
+      .reference-chip:focus-visible, .library-close:focus-visible { outline: 3px solid #ffd844; outline-offset: 3px; }
+
+      .library-dialog {
+        width: min(980px, calc(100vw - 28px));
+        max-width: none;
+        max-height: calc(100dvh - 28px);
+        padding: 0;
+        overflow: hidden;
+        border: 4px solid #20283e;
+        border-radius: 20px;
+        background: #f4f7fc;
+        color: #172542;
+        box-shadow: 0 20px 70px #0d183677;
+      }
+      .library-dialog::backdrop { background: #101a31b8; backdrop-filter: blur(4px); }
+      .library-window { max-height: calc(100dvh - 36px); overflow: auto; }
+      .library-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 18px;
+        padding: 22px 25px;
+        background: linear-gradient(112deg, #ee3b4b, #c91f3d);
+        color: #fff;
+      }
+      .library-eyebrow {
+        margin: 0 0 5px;
+        color: #fff0a8;
+        font-size: .7rem;
+        font-weight: 850;
+        letter-spacing: .14em;
+        text-transform: uppercase;
+      }
+      .library-header h2 { margin: 0; font-size: clamp(1.5rem, 4vw, 2.1rem); letter-spacing: -.04em; }
+      .library-header p:last-child { margin: 7px 0 0; color: #fff6f1; line-height: 1.45; }
+      .library-close {
+        flex: 0 0 auto;
+        padding: 9px 13px;
+        border: 2px solid #20283e;
+        border-radius: 9px;
+        background: #fffdf6;
+        color: #20283e;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 0 3px 0 #8d273d;
+      }
+      .library-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+      .library-add-open, .library-add-save, .library-select-card, .scan-action-button {
+        padding: 9px 12px;
+        border: 2px solid #20283e;
+        border-radius: 9px;
+        background: #168ec9;
+        color: #fff;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 0 3px 0 #176e9a;
+      }
+      .library-add-open { background: #ffd844; color: #20283e; box-shadow: 0 3px 0 #9e7720; }
+      .library-add-save, .scan-confirm-button { background: #e63849; box-shadow: 0 3px 0 #8d273d; }
+      .library-add-open:disabled, .library-add-save:disabled, .library-select-card:disabled, .scan-action-button:disabled { opacity: .55; cursor: wait; }
+      .library-add-panel {
+        margin: 17px 22px 0;
+        padding: 16px;
+        border: 2px solid #97cce0;
+        border-radius: 13px;
+        background: #eaf9ff;
+      }
+      .library-add-panel h3 { margin: 0; color: #20283e; }
+      .library-add-panel > div > p { margin: 5px 0 0; color: #4e5a72; font-size: .86rem; }
+      .add-card-form {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 13px;
+      }
+      .add-card-form label { display: grid; gap: 5px; color: #27314a; font-size: .78rem; font-weight: 800; }
+      .add-card-form input, .add-card-form select {
+        min-width: 0;
+        padding: 10px;
+        border: 1px solid #9eacc2;
+        border-radius: 8px;
+        background: white;
+        color: #172542;
+        font: inherit;
+        font-size: .9rem;
+      }
+      .add-card-form input:focus-visible, .add-card-form select:focus-visible { outline: 3px solid #168ec96b; }
+      .add-card-form .library-add-save, .add-card-feedback { grid-column: 1 / -1; }
+      .add-card-feedback { margin: 0; color: #175d8a; font-weight: 750; }
+      .correction-reference {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        margin: 17px 22px 0;
+        padding: 12px;
+        border: 1px solid #97cce0;
+        border-radius: 10px;
+        background: #eaf9ff;
+        color: #27314a;
+        cursor: pointer;
+      }
+      .correction-reference input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: #168ec9; }
+      .correction-reference span { display: grid; gap: 3px; }
+      .correction-reference small { color: #4e5a72; font-size: .76rem; line-height: 1.35; }
+      .library-select-card { width: 100%; margin-top: 10px; font-size: .77rem; }
+      .scan-actions {
+        margin-top: 13px;
+        padding: 12px;
+        border: 1px solid #c5d4e5;
+        border-radius: 10px;
+        background: #f5fbff;
+      }
+      .scan-actions p { margin: 0 0 8px; color: #31536b; font-size: .82rem; font-weight: 800; }
+      .scan-actions > div { display: flex; flex-wrap: wrap; gap: 8px; }
+      .scan-action-button { font-size: .8rem; }
+      .selection-feedback { margin: 10px 0 0; color: #176a4e; font-weight: 800; }
+      .library-status { margin: 20px 24px; color: #4e5a72; font-weight: 700; }
+      .library-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+        gap: 15px;
+        padding: 19px 22px 23px;
+      }
+      .library-card {
+        min-width: 0;
+        overflow: hidden;
+        border: 2px solid #28334c;
+        border-radius: 13px;
+        background: #fff;
+        box-shadow: 0 3px 0 #c1cada;
+      }
+      .library-image-frame {
+        display: grid;
+        min-height: 205px;
+        aspect-ratio: 3 / 4;
+        place-items: center;
+        overflow: hidden;
+        background: linear-gradient(145deg, #dff7ff, #eff8fa);
+      }
+      .library-image-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+      .library-image-missing { padding: 20px; color: #596781; text-align: center; }
+      .library-card-info { padding: 12px; }
+      .library-card-info h3 { margin: 0; color: #20283e; font-size: 1rem; line-height: 1.2; }
+      .library-card-info p { margin: 5px 0 0; color: #4e5a72; font-size: .78rem; line-height: 1.35; }
+      .library-card-info .library-set { color: #175d8a; font-weight: 800; }
+      .library-reference-count {
+        display: inline-block;
+        margin-top: 9px;
+        padding: 4px 7px;
+        border-radius: 99px;
+        background: #e1f8ff;
+        color: #175d8a;
+        font-size: .68rem;
+        font-weight: 800;
+      }
+      .score-explainer {
+        margin-top: 11px;
+        border-top: 1px solid #cbd7e6;
+        padding-top: 9px;
+        color: #31536b;
+        font-size: .78rem;
+        line-height: 1.45;
+      }
+      .score-explainer summary { cursor: pointer; font-weight: 800; }
+      .score-explainer p { margin: 7px 0 0; }
+      @media (max-width: 560px) {
+        .library-dialog { width: calc(100vw - 16px); border-width: 3px; border-radius: 15px; }
+        .library-header { padding: 17px 15px; }
+        .library-header p:last-child { font-size: .82rem; }
+        .library-close { padding: 7px 9px; font-size: .8rem; }
+        .library-header-actions { gap: 6px; }
+        .library-add-open { padding: 7px 8px; font-size: .74rem; }
+        .library-add-panel { margin: 12px 12px 0; padding: 12px; }
+        .add-card-form { grid-template-columns: 1fr; }
+        .add-card-form .library-add-save, .add-card-feedback { grid-column: 1; }
+        .correction-reference { margin: 12px 12px 0; }
+        .library-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 12px; }
+        .library-image-frame { min-height: 150px; }
+        .library-card-info { padding: 9px; }
+        .library-card-info h3 { font-size: .88rem; }
+        .library-card-info p { font-size: .7rem; }
+      }
     </style>
   </head>
   <body>
@@ -903,13 +1093,13 @@
           <h1 id="page-title">Let’s find your card.</h1>
           <p class="hero-copy">Place one card in view. PokéScan will compare it with the saved cards on this Pi.</p>
         </div>
-        <div class="reference-chip" aria-label="Local saved card library">
+        <button class="reference-chip" id="open-library" type="button" aria-haspopup="dialog" aria-controls="library-dialog">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M7 4.5h9.5A2.5 2.5 0 0 1 19 7v12.5H8.5A2.5 2.5 0 0 1 6 17V5.5A1 1 0 0 1 7 4.5Z" stroke="currentColor" stroke-width="1.8" />
             <path d="M6 7H5.5A1.5 1.5 0 0 0 4 8.5v9A2 2 0 0 0 6 19.5h12M9 9h6m-6 3h6" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" />
           </svg>
           Local card library
-        </div>
+        </button>
       </section>
 
       <main class="workbench">
@@ -1077,9 +1267,22 @@
               <span class="score-number" id="top-score"></span>
             </div>
             <p class="score-caption">Similarity score · higher means a closer-looking picture</p>
+            <details class="score-explainer">
+              <summary>How is this score made?</summary>
+              <p>PokéScan turns each picture into a 1,000-number picture fingerprint, then compares it with saved card pictures. The score is not a percent chance. It does not read the set name or collector number.</p>
+            </details>
           </article>
 
           <div class="other-guesses" id="other-guesses" aria-label="Other close guesses" hidden></div>
+
+          <div class="scan-actions" id="scan-actions" hidden>
+            <p>Did PokéScan find the right card?</p>
+            <div>
+              <button class="scan-action-button scan-confirm-button" id="confirm-guess" type="button">Yes, confirm it</button>
+              <button class="scan-action-button" id="correct-guess" type="button">No, correct the guess</button>
+            </div>
+          </div>
+          <p class="selection-feedback" id="selection-feedback" role="status" hidden></p>
 
           <p class="match-reminder" id="match-reminder" hidden>
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1113,10 +1316,59 @@
       </p>
     </div>
 
+    <dialog class="library-dialog" id="library-dialog" aria-labelledby="library-title">
+      <div class="library-window">
+        <header class="library-header">
+          <div>
+            <p class="library-eyebrow">Saved on this Pi</p>
+            <h2 id="library-title">Local card library</h2>
+            <p id="library-summary">Each tile is one exact card printing, including its set and collector number.</p>
+          </div>
+          <div class="library-header-actions">
+            <button class="library-add-open" id="open-add-card" type="button">＋ Add scanned card</button>
+            <button class="library-close" id="close-library" type="button" aria-label="Close card library">Close</button>
+          </div>
+        </header>
+        <label class="correction-reference" id="correction-reference" hidden>
+          <input id="save-correction-reference" type="checkbox">
+          <span><strong>Also save this scan as an example</strong><small>Only check this if the card is clearly visible. The old examples stay saved.</small></span>
+        </label>
+        <section class="library-add-panel" id="library-add-panel" hidden aria-labelledby="add-card-title">
+          <div>
+            <h3 id="add-card-title">Add this scanned card</h3>
+            <p id="add-card-instructions">Take a picture first, then enter the exact card printing details.</p>
+          </div>
+          <form id="add-card-form" class="add-card-form">
+            <label>Card name<input name="name" maxlength="200" required autocomplete="off" placeholder="Example: Kabuto"></label>
+            <label>Set name<input name="set_name" maxlength="200" required autocomplete="off" placeholder="Example: Fossil"></label>
+            <label>Collector number<input name="collector_number" maxlength="40" required autocomplete="off" placeholder="Example: 50/62"></label>
+            <label>Language<select name="language"><option value="en">English</option><option value="ja">Japanese</option><option value="other">Other</option></select></label>
+            <button class="library-add-save" id="save-new-card" type="submit">Save card and picture</button>
+            <p class="add-card-feedback" id="add-card-feedback" role="status" hidden></p>
+          </form>
+        </section>
+        <p class="library-status" id="library-status" role="status">Opening the saved cards…</p>
+        <div class="library-grid" id="library-cards" aria-live="polite"></div>
+      </div>
+    </dialog>
+
     <script>
       const scanner = document.querySelector("#scanner");
       const button = document.querySelector("#take-picture");
       const buttonLabel = button.querySelector("span");
+      const libraryButton = document.querySelector("#open-library");
+      const libraryDialog = document.querySelector("#library-dialog");
+      const libraryStatus = document.querySelector("#library-status");
+      const libraryCards = document.querySelector("#library-cards");
+      const librarySummary = document.querySelector("#library-summary");
+      const correctionReference = document.querySelector("#correction-reference");
+      const saveCorrectionReference = document.querySelector("#save-correction-reference");
+      const addCardPanel = document.querySelector("#library-add-panel");
+      const addCardForm = document.querySelector("#add-card-form");
+      const addCardInstructions = document.querySelector("#add-card-instructions");
+      const addCardFeedback = document.querySelector("#add-card-feedback");
+      const scanActions = document.querySelector("#scan-actions");
+      const selectionFeedback = document.querySelector("#selection-feedback");
       const statusTitle = document.querySelector("#status-title");
       const statusMessage = document.querySelector("#status-message");
       const errorCard = document.querySelector("#error-card");
@@ -1132,6 +1384,183 @@
       const matchesSubtitle = document.querySelector(".match-subtitle");
       const scanMetaLabel = document.querySelector("#scan-meta-label");
       const scanTime = document.querySelector("#scan-time");
+      let currentScanId = null;
+      let currentBestGuess = null;
+      let currentLibraryMode = "browse";
+
+      async function openLibrary(mode = "browse") {
+        currentLibraryMode = mode;
+        correctionReference.hidden = mode !== "correct";
+        saveCorrectionReference.checked = false;
+        if (!libraryDialog.open) libraryDialog.showModal();
+        libraryCards.replaceChildren();
+        libraryStatus.hidden = false;
+        libraryStatus.textContent = "Opening the saved cards…";
+        try {
+          const response = await fetch("/api/cards", { cache: "no-store" });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            throw new Error(result.detail || "The saved cards could not be opened.");
+          }
+          renderLibrary(Array.isArray(result.cards) ? result.cards : []);
+        } catch (error) {
+          libraryStatus.hidden = false;
+          libraryStatus.textContent = error.message || "The saved cards could not be opened. Try again.";
+        }
+      }
+
+      async function saveChoice(cardId, addReference) {
+        const response = await fetch(`/api/scans/${encodeURIComponent(currentScanId)}/selection`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ card_id: cardId, add_scan_as_reference: addReference })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || "That choice could not be saved.");
+        return result;
+      }
+
+      function renderLibrary(cards) {
+        libraryCards.replaceChildren();
+        if (!cards.length) {
+          librarySummary.textContent = "No exact card printings are saved yet.";
+          libraryStatus.hidden = false;
+          libraryStatus.textContent = "No saved card pictures were found on this Pi yet.";
+          return;
+        }
+
+        librarySummary.textContent = `${cards.length} exact ${cards.length === 1 ? "printing" : "printings"} saved on this Pi. This list works offline.`;
+        libraryStatus.hidden = true;
+        cards.forEach((card) => {
+          const tile = document.createElement("article");
+          tile.className = "library-card";
+
+          const imageFrame = document.createElement("div");
+          imageFrame.className = "library-image-frame";
+          const image = document.createElement("img");
+          image.alt = `Saved reference picture for ${card.name}`;
+          image.loading = "lazy";
+          image.src = `/api/card-reference-images/${encodeURIComponent(card.preview_reference_id)}`;
+          image.addEventListener("error", () => {
+            image.remove();
+            const placeholder = document.createElement("span");
+            placeholder.className = "library-image-missing";
+            placeholder.textContent = "Picture unavailable";
+            imageFrame.append(placeholder);
+          }, { once: true });
+          imageFrame.append(image);
+
+          const info = document.createElement("div");
+          info.className = "library-card-info";
+          const name = document.createElement("h3");
+          name.textContent = card.name;
+          const set = document.createElement("p");
+          set.className = "library-set";
+          set.textContent = card.set_name;
+          const details = document.createElement("p");
+          details.className = "library-details";
+          details.textContent = `Card ${card.collector_number} · ${String(card.language || "en").toUpperCase()}`;
+          const references = document.createElement("span");
+          references.className = "library-reference-count";
+          const count = Number(card.reference_count) || 1;
+          references.textContent = `${count} saved ${count === 1 ? "picture" : "pictures"}`;
+          info.append(name, set, details, references);
+          if (currentLibraryMode === "correct" && currentScanId) {
+            const choose = document.createElement("button");
+            choose.className = "library-select-card";
+            choose.type = "button";
+            choose.textContent = "Use this card";
+            choose.addEventListener("click", async () => {
+              choose.disabled = true;
+              choose.textContent = "Saving…";
+              try {
+                const saved = await saveChoice(card.card_id, saveCorrectionReference.checked);
+                selectionFeedback.hidden = false;
+                selectionFeedback.textContent = saveCorrectionReference.checked
+                  ? `${saved.status === "confirmed" ? "Confirmed" : "Corrected to"} ${saved.card_name} and saved this picture as an example.`
+                  : `${saved.status === "confirmed" ? "Confirmed" : "Correction saved:"} ${saved.card_name}.`;
+                libraryDialog.close();
+              } catch (error) {
+                choose.disabled = false;
+                choose.textContent = "Use this card";
+                libraryStatus.hidden = false;
+                libraryStatus.textContent = error.message || "That choice could not be saved.";
+              }
+            });
+            info.append(choose);
+          }
+          tile.append(imageFrame, info);
+          libraryCards.append(tile);
+        });
+      }
+
+      libraryButton.addEventListener("click", () => openLibrary("browse"));
+      document.querySelector("#open-add-card").addEventListener("click", () => {
+        addCardPanel.hidden = !addCardPanel.hidden;
+        addCardFeedback.hidden = true;
+        addCardInstructions.textContent = currentScanId
+          ? "This scan will become one saved example for the exact printing you enter."
+          : "Take a picture first. Then enter the exact card printing details and save that picture as an example.";
+        document.querySelector("#save-new-card").disabled = !currentScanId;
+        if (!addCardPanel.hidden) addCardPanel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+
+      document.querySelector("#confirm-guess").addEventListener("click", async (event) => {
+        const confirmButton = event.currentTarget;
+        if (!currentScanId || !currentBestGuess) return;
+        confirmButton.disabled = true;
+        try {
+          const saved = await saveChoice(currentBestGuess.id, false);
+          selectionFeedback.hidden = false;
+          selectionFeedback.textContent = `Confirmed: ${saved.card_name}.`;
+        } catch (error) {
+          selectionFeedback.hidden = false;
+          selectionFeedback.textContent = error.message || "That choice could not be saved.";
+        } finally {
+          confirmButton.disabled = false;
+        }
+      });
+      document.querySelector("#correct-guess").addEventListener("click", () => openLibrary("correct"));
+
+      addCardForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!currentScanId) {
+          addCardFeedback.hidden = false;
+          addCardFeedback.textContent = "Take a picture first so PokéScan has an example to save.";
+          return;
+        }
+        const saveButton = document.querySelector("#save-new-card");
+        saveButton.disabled = true;
+        saveButton.textContent = "Saving card…";
+        addCardFeedback.hidden = true;
+        const formValues = Object.fromEntries(new FormData(addCardForm).entries());
+        try {
+          const response = await fetch("/api/cards", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...formValues, scan_id: currentScanId })
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.detail || "The card could not be saved.");
+          addCardFeedback.hidden = false;
+          addCardFeedback.textContent = `${result.card_name} is saved in the local library with this picture as an example.`;
+          currentLibraryMode = "browse";
+          correctionReference.hidden = true;
+          await openLibrary("browse");
+        } catch (error) {
+          addCardFeedback.hidden = false;
+          addCardFeedback.textContent = error.message || "The card could not be saved. Try again.";
+        } finally {
+          saveButton.disabled = false;
+          saveButton.textContent = "Save card and picture";
+        }
+      });
+
+      document.querySelector("#close-library").addEventListener("click", () => libraryDialog.close());
+      libraryDialog.addEventListener("click", (event) => {
+        if (event.target === libraryDialog) libraryDialog.close();
+      });
+
       const photoViews = [...document.querySelectorAll(".photo-frame")].map((frame, index) => {
         const stamp = frame.querySelector(".photo-stamp");
         stamp.hidden = true;
@@ -1156,6 +1585,10 @@
       });
 
       function hideOldResult() {
+        currentScanId = null;
+        currentBestGuess = null;
+        scanActions.hidden = true;
+        selectionFeedback.hidden = true;
         for (const photo of photoViews) {
           photo.frame.classList.remove("has-photo");
           photo.stamp.hidden = true;
@@ -1197,6 +1630,7 @@
         otherGuesses.replaceChildren();
         const [best, ...others] = guesses;
         if (!best) {
+          scanActions.hidden = true;
           topMatch.hidden = true;
           otherGuesses.hidden = true;
           matchEmpty.hidden = false;
@@ -1214,6 +1648,7 @@
         document.querySelector("#top-score-row").setAttribute("aria-label", `Similarity score ${scoreText(best.score)}`);
         topMatch.setAttribute("aria-label", `Closest card guess: ${best.name || "Unknown card"}`);
         topMatch.hidden = false;
+        scanActions.hidden = false;
 
         others.slice(0, 2).forEach((guess, index) => {
           const row = document.createElement("div");
@@ -1244,6 +1679,9 @@
       }
 
       function showError(title, message, { savedPhoto = false } = {}) {
+        scanActions.hidden = true;
+        currentScanId = null;
+        currentBestGuess = null;
         scanner.classList.add("has-error");
         errorTitle.textContent = title;
         errorMessage.textContent = message;
@@ -1300,6 +1738,9 @@
 
           showPhotos(result.original_url, result.cleaned_url);
           const guesses = Array.isArray(result.matches?.guesses) ? result.matches.guesses : [];
+          currentScanId = result.scan_id || null;
+          currentBestGuess = guesses[0] || null;
+          selectionFeedback.hidden = true;
           renderGuesses(guesses);
           matchesTitle.textContent = guesses.length ? "Closest saved cards" : "No card guess yet";
           matchesSubtitle.textContent = guesses.length
@@ -1314,7 +1755,7 @@
           if (error.message === "matching") {
             statusTitle.textContent = "Your photo is safe";
             statusMessage.textContent = "I could not compare it with the saved card pictures yet.";
-            showError("Matching needs a hand.", "Check that the ten reference pictures are on the Pi. The first model download also needs internet.", { savedPhoto: true });
+            showError("Matching needs a hand.", "Check that the saved reference pictures are on the Pi. The first model download also needs internet.", { savedPhoto: true });
           } else if (error.message === "camera-not-on-pi") {
             statusTitle.textContent = "Open this page on the Pi";
             statusMessage.textContent = "This Mac can show the screen, but the camera is connected to the Pi.";

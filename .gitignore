@@ -39,5 +39,9 @@ data/*.sqlite3
 data/*.sqlite3-*
 data/*.log
 
+# Captured scans and manually added card reference photos (keep local to the Pi)
+data/scans/
+data/card_references/
+
 # Locally processed previews and card crops
 data/preprocessed/
