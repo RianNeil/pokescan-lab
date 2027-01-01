@@ -103,8 +103,17 @@ def sync_reference_index(
             image_sha256=image_sha256,
             image_source=source,
             image_source_url=card.get("download_url") or card.get("reference_image_source"),
+            reactivate=False,
             database_path=database_path,
         )
+
+
+def sync_local_libraries(database_path: Path = DEFAULT_DATABASE_PATH) -> None:
+    """Import available downloaded libraries without requiring a network connection."""
+    sync_reference_index(DEFAULT_INDEX_PATH, database_path)
+    modern_index = PROJECT_ROOT / "data" / "modern_library" / "index.json"
+    if modern_index.is_file():
+        sync_reference_index(modern_index, database_path)
 
 
 def _get_model(model_path: Path = MODEL_PATH) -> Path:
@@ -187,8 +196,11 @@ class CardMatcher:
         return path if path.is_absolute() else PROJECT_ROOT / path
 
     def _sync_index_references(self) -> None:
-        """Import the downloaded starter index without removing manual card records."""
-        sync_reference_index(self.index_path, self.database_path)
+        """Import downloaded indexes without removing manual card records."""
+        if self.index_path == DEFAULT_INDEX_PATH:
+            sync_local_libraries(self.database_path)
+        else:
+            sync_reference_index(self.index_path, self.database_path)
 
     def _import_legacy_json_vectors(self, references: list[dict[str, Any]]) -> None:
         """Migrate matching vectors from the earlier ignored JSON cache when possible."""
@@ -241,9 +253,11 @@ class CardMatcher:
             database_path=self.database_path,
         )
         if not reference_records:
-            raise ValueError(
-                "No local card reference pictures are saved. Download or add card references before matching."
-            )
+            with self._library_lock:
+                self.references = []
+                self.reference_vectors = np.empty((0, VECTOR_SIZE), dtype=np.float32)
+                self.reference_library_version = "empty"
+            return
         self._import_legacy_json_vectors(reference_records)
         reference_records = load_card_reference_records(
             model_sha256=self.model_sha256,
@@ -340,23 +354,32 @@ class CardMatcher:
                 raise ValueError("A saved picture vector is invalid.")
             references.append(record)
             vectors.append(vector)
-        if not vectors:
-            raise ValueError("No indexed card pictures are available.")
         version = hashlib.sha256("\n".join(
             f"{r['reference_id']}:{r['image_sha256']}" for r in references
         ).encode("utf-8")).hexdigest()[:16]
         with self._library_lock:
             self.references = references
-            self.reference_vectors = np.vstack(vectors).astype(np.float32, copy=False)
-            self.reference_library_version = version
+            self.reference_vectors = np.vstack(vectors).astype(np.float32, copy=False) if vectors else np.empty((0, VECTOR_SIZE), dtype=np.float32)
+            self.reference_library_version = version if vectors else "empty"
 
-    def match_processed_image(self, image: np.ndarray, *, limit: int = 3) -> dict[str, Any]:
+    def reload_cached_library(self) -> None:
+        """Refresh search results after removing an example."""
+        with self._index_lock:
+            self._reload_cached_library()
+
+    def match_processed_image(self, image: np.ndarray, *, limit: int = 3,
+                              detail_image: np.ndarray | None = None,
+                              use_printed_clues: bool = False) -> dict[str, Any]:
         """Rank an already-cleaned OpenCV image. Scores are cosine similarity."""
         if limit < 1:
             raise ValueError("limit must be at least 1")
         if not self.references:
             self.refresh_reference_library()
         started = time.perf_counter()
+        if not self.references:
+            return {"model": MODEL_NAME, "similarity": MODEL_SETTINGS["similarity"],
+                    "reference_library_version": "empty", "matching_ms": 0,
+                    "guesses": [], "printed_clues": {"available": False, "reason": "No references"}}
         query_embedding = self._embed(image)
         with self._library_lock:
             references, vectors, version = self.references, self.reference_vectors, self.reference_library_version
@@ -377,12 +400,20 @@ class CardMatcher:
             }
         results = list(best_by_card.values())
         results.sort(key=lambda guess: (-guess["score"], guess["id"]))
+        clues = {"available": False, "reason": "Printed clues are disabled"}
+        if use_printed_clues:
+            from pokescan.printed_clues import (
+                clean_ranked_candidates, read_printed_clues, rerank_with_clues,
+            )
+            clues = read_printed_clues(detail_image)
+            results = clean_ranked_candidates(rerank_with_clues(results, clues))
         return {
             "model": MODEL_NAME,
             "similarity": MODEL_SETTINGS["similarity"],
             "reference_library_version": version,
             "matching_ms": round((time.perf_counter() - started) * 1000, 1),
-            "guesses": results[: min(limit, 3)],
+            "guesses": [{**card, "rank": rank} for rank, card in enumerate(results[: min(limit, 3)], 1)],
+            "printed_clues": clues,
         }
 
     def match_photo(self, photo_path: str | Path, *, limit: int = 3) -> dict[str, Any]:

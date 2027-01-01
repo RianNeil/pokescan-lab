@@ -1,5 +1,10 @@
 # PokéScan Lab
 
+For the science-fair setup, modern card imports, offline checks, backups and
+real-camera evaluation, follow [the science-fair checklist](docs/science-fair-checklist.md).
+Downloaded artwork and scan photos stay local. The optional printed-number
+experiment is off by default and needs Tesseract to read text.
+
 Ezra's school STEM project: build a camera tool that takes a Pokémon card picture, suggests a match, and lets a person confirm or correct it.
 
 ## Where things live

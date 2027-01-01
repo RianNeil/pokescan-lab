@@ -19,6 +19,7 @@ class PreprocessingResult:
 
     image: np.ndarray
     card_edge_found: bool
+    detail_image: np.ndarray | None = None
 
 
 def read_image(source: str | Path) -> np.ndarray:
@@ -92,18 +93,19 @@ def find_card_corners(image: np.ndarray) -> np.ndarray | None:
     return corners / scale
 
 
-def _warp_to_card(image: np.ndarray, corners: np.ndarray) -> np.ndarray:
+def _warp_to_card(image: np.ndarray, corners: np.ndarray, width: int = OUTPUT_WIDTH,
+                  height: int = OUTPUT_HEIGHT) -> np.ndarray:
     destination = np.array(
         [
             [0, 0],
-            [OUTPUT_WIDTH - 1, 0],
-            [OUTPUT_WIDTH - 1, OUTPUT_HEIGHT - 1],
-            [0, OUTPUT_HEIGHT - 1],
+            [width - 1, 0],
+            [width - 1, height - 1],
+            [0, height - 1],
         ],
         dtype=np.float32,
     )
     transform = cv2.getPerspectiveTransform(corners.astype(np.float32), destination)
-    return cv2.warpPerspective(image, transform, (OUTPUT_WIDTH, OUTPUT_HEIGHT))
+    return cv2.warpPerspective(image, transform, (width, height))
 
 
 def _normalize_lighting(image: np.ndarray) -> np.ndarray:
@@ -132,7 +134,8 @@ def _fit_to_card_canvas(image: np.ndarray) -> np.ndarray:
     return canvas
 
 
-def preprocess_card_image(image: np.ndarray, *, detect_card: bool = True) -> PreprocessingResult:
+def preprocess_card_image(image: np.ndarray, *, detect_card: bool = True,
+                          include_detail: bool = False) -> PreprocessingResult:
     """Crop, resize, and lightly normalize one scan or reference image.
 
     For a camera scan, card-edge detection corrects perspective when a clear
@@ -145,13 +148,19 @@ def preprocess_card_image(image: np.ndarray, *, detect_card: bool = True) -> Pre
         raise ValueError("Expected a color image with three channels")
 
     card_edge_found = False
+    detail_image = None
     if detect_card:
         corners = find_card_corners(image)
         if corners is not None:
+            if include_detail:
+                # Keep more pixels for small printed text than the matching preview uses.
+                width = min(1200, max(600, round(float(np.linalg.norm(corners[1] - corners[0])))))
+                detail_image = _warp_to_card(image, corners, width, round(width * OUTPUT_HEIGHT / OUTPUT_WIDTH))
             image = _warp_to_card(image, corners)
             card_edge_found = True
 
     if image.shape[1] != OUTPUT_WIDTH or image.shape[0] != OUTPUT_HEIGHT:
         image = _fit_to_card_canvas(image)
 
-    return PreprocessingResult(image=_normalize_lighting(image), card_edge_found=card_edge_found)
+    return PreprocessingResult(image=_normalize_lighting(image), card_edge_found=card_edge_found,
+                               detail_image=detail_image)

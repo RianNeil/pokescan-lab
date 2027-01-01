@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "pokescan.sqlite3"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 6
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS cards (
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS scans (
     matching_version TEXT,
     reference_library_version TEXT,
     matching_ms REAL CHECK (matching_ms IS NULL OR matching_ms >= 0),
+    printed_clues_json TEXT,
     error_message TEXT,
     final_card_id TEXT REFERENCES cards(card_id) ON DELETE RESTRICT,
     selection_kind TEXT CHECK (selection_kind IN ('confirmed', 'corrected')),
@@ -83,8 +85,17 @@ CREATE TABLE IF NOT EXISTS reference_jobs (
     job_id TEXT PRIMARY KEY,
     card_id TEXT NOT NULL REFERENCES cards(card_id) ON DELETE RESTRICT,
     image_path TEXT NOT NULL,
+    image_source TEXT,
+    image_source_url TEXT,
     status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scan_events (
+    event_id TEXT PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    elapsed_ms REAL NOT NULL,
+    outcome TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS scans_captured_at_idx ON scans(captured_at);
@@ -119,6 +130,13 @@ def initialize_database(database_path: Path = DEFAULT_DATABASE_PATH) -> None:
 
         # New tables are additive, so existing scans and references are preserved.
         connection.executescript(_SCHEMA_SQL)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(reference_jobs)")}
+        for column in ("image_source", "image_source_url"):
+            if column not in columns:
+                connection.execute(f"ALTER TABLE reference_jobs ADD COLUMN {column} TEXT")
+        scan_columns = {row[1] for row in connection.execute("PRAGMA table_info(scans)")}
+        if "printed_clues_json" not in scan_columns:
+            connection.execute("ALTER TABLE scans ADD COLUMN printed_clues_json TEXT")
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
     finally:
@@ -178,6 +196,7 @@ def register_card_reference(
     image_sha256: str,
     image_source: str | None = None,
     image_source_url: str | None = None,
+    reactivate: bool = True,
     database_path: Path = DEFAULT_DATABASE_PATH,
 ) -> str:
     """Save or reactivate one local example picture for an exact card."""
@@ -194,7 +213,7 @@ def register_card_reference(
                 image_path = excluded.image_path,
                 image_source = excluded.image_source,
                 image_source_url = excluded.image_source_url,
-                is_active = 1
+                is_active = CASE WHEN ? THEN 1 ELSE card_reference_images.is_active END
             """,
             (
                 reference_id,
@@ -204,6 +223,7 @@ def register_card_reference(
                 image_source_url,
                 image_sha256,
                 datetime.now(timezone.utc).isoformat(),
+                int(reactivate),
             ),
         )
         connection.commit()
@@ -308,20 +328,73 @@ def get_active_card_reference_path(
         connection.close()
 
 
-def queue_reference_job(job_id: str, card_id: str, image_path: str, database_path: Path) -> str:
+def deactivate_reference(reference_id: str, database_path: Path) -> bool:
+    """Hide one example from matching while preserving the card and scan history."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        with connection:
+            row = connection.execute(
+                "SELECT card_id FROM card_reference_images WHERE reference_id=? AND is_active=1",
+                (reference_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            connection.execute(
+                "UPDATE card_reference_images SET is_active=0 WHERE reference_id=?", (reference_id,)
+            )
+        return True
+    finally:
+        connection.close()
+
+
+def list_card_references(card_id: str, database_path: Path) -> list[dict[str, Any]]:
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        return [dict(row) for row in connection.execute(
+            "SELECT reference_id, image_source FROM card_reference_images WHERE card_id=? AND is_active=1",
+            (card_id,),
+        )]
+    finally:
+        connection.close()
+
+
+def find_card_identity(name: str, set_name: str, number: str, language: str,
+                       database_path: Path) -> str | None:
+    """Find a printing even if all its reference pictures were removed."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        expected = tuple(value.strip().casefold() for value in (name, set_name, number, language))
+        for row in connection.execute(
+            "SELECT card_id, name, set_name, collector_number, language FROM cards"
+        ):
+            identity = tuple(str(row[key]).strip().casefold() for key in (
+                "name", "set_name", "collector_number", "language"
+            ))
+            if identity == expected:
+                return str(row["card_id"])
+        return None
+    finally:
+        connection.close()
+
+
+def queue_reference_job(job_id: str, card_id: str, image_path: str, database_path: Path,
+                        image_source: str | None = None, image_source_url: str | None = None) -> str:
     """Queue an approved picture once, allowing failed jobs to be retried."""
     initialize_database(database_path)
     connection = connect_database(database_path)
     try:
         connection.execute(
             """
-            INSERT INTO reference_jobs (job_id, card_id, image_path, status, updated_at)
-            VALUES (?, ?, ?, 'queued', ?)
+            INSERT INTO reference_jobs (job_id, card_id, image_path, status, updated_at, image_source, image_source_url)
+            VALUES (?, ?, ?, 'queued', ?, ?, ?)
             ON CONFLICT(job_id) DO UPDATE SET
                 status = CASE WHEN reference_jobs.status = 'failed' THEN 'queued' ELSE reference_jobs.status END,
                 updated_at = excluded.updated_at
             """,
-            (job_id, card_id, image_path, datetime.now(timezone.utc).isoformat()),
+            (job_id, card_id, image_path, datetime.now(timezone.utc).isoformat(), image_source, image_source_url),
         )
         connection.commit()
         return str(connection.execute("SELECT status FROM reference_jobs WHERE job_id = ?", (job_id,)).fetchone()[0])
@@ -422,6 +495,7 @@ def save_scan_result(
     reference_library_version: str,
     matching_ms: float,
     candidates: list[dict[str, Any]],
+    printed_clues: dict | None = None,
     database_path: Path = DEFAULT_DATABASE_PATH,
 ) -> None:
     """Keep this scan and its top guesses so Ezra can confirm or correct it."""
@@ -433,8 +507,8 @@ def save_scan_result(
             INSERT INTO scans (
                 scan_id, captured_at, original_photo_path, cleaned_photo_path,
                 card_edge_found, result_status, matching_method, matching_version,
-                reference_library_version, matching_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                reference_library_version, matching_ms, printed_clues_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 scan_id,
@@ -447,6 +521,7 @@ def save_scan_result(
                 matching_version,
                 reference_library_version,
                 matching_ms,
+                json.dumps(printed_clues) if printed_clues is not None else None,
             ),
         )
         connection.executemany(
@@ -484,6 +559,55 @@ def load_scan_for_selection(
             (scan_id,),
         ).fetchone()
         return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+def load_scan_record(scan_id: str, database_path: Path = DEFAULT_DATABASE_PATH) -> dict[str, Any] | None:
+    """Read a saved scan and its exact candidates after an app restart."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        row = connection.execute(
+            """SELECT s.*, c.name AS final_name, c.set_name AS final_set,
+                      c.collector_number AS final_number, c.language AS final_language
+               FROM scans s LEFT JOIN cards c ON c.card_id=s.final_card_id
+               WHERE s.scan_id=?""", (scan_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["candidates"] = [dict(candidate) for candidate in connection.execute(
+            """SELECT sc.rank, sc.similarity, c.card_id, c.name, c.set_name,
+                      c.collector_number, c.language
+               FROM scan_candidates sc JOIN cards c ON c.card_id=sc.card_id
+               WHERE sc.scan_id=? ORDER BY sc.rank""", (scan_id,)
+        )]
+        return result
+    finally:
+        connection.close()
+
+
+def record_scan_event(event_id: str, elapsed_ms: float, outcome: str, database_path: Path) -> None:
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        with connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO scan_events VALUES (?, ?, ?, ?)",
+                (event_id, datetime.now(timezone.utc).isoformat(), elapsed_ms, outcome),
+            )
+    finally:
+        connection.close()
+
+
+def scan_event_report(database_path: Path = DEFAULT_DATABASE_PATH) -> list[dict]:
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        return [dict(row) for row in connection.execute(
+            "SELECT elapsed_ms, outcome FROM scan_events ORDER BY recorded_at"
+        )]
     finally:
         connection.close()
 

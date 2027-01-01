@@ -4,27 +4,38 @@ import hashlib
 import logging
 import mimetypes
 import shutil
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from uuid import uuid4
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request as UrlRequest, urlopen
 
 import cv2
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
-from pokescan.card_matching import get_matcher, sync_reference_index
+from pokescan.card_matching import get_matcher, sync_local_libraries
 from pokescan.image_preprocessing import preprocess_card_image, read_image
+from pokescan.image_quality import check_photo_quality
+from pokescan import tcgdex
 from pokescan.storage import (
     DEFAULT_DATABASE_PATH,
     PROJECT_ROOT,
     get_active_card_reference_path,
+    deactivate_reference,
+    list_card_references,
+    find_card_identity,
     claim_reference_job,
     initialize_database,
     load_card_library_records,
     load_reference_job,
     load_scan_for_selection,
+    load_scan_record,
+    record_scan_event,
     pending_reference_jobs,
     queue_reference_job,
     save_scan_result,
@@ -35,6 +46,7 @@ from pokescan.storage import (
 
 logger = logging.getLogger(__name__)
 reference_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="card-reference")
+capture_lock = threading.Lock()
 
 
 def process_reference_job(job_id: str) -> None:
@@ -46,6 +58,8 @@ def process_reference_job(job_id: str) -> None:
             raise ValueError("Reference job was not found")
         get_matcher().add_reference_picture(
             card_id=str(job["card_id"]), image_path=_safe_project_path(str(job["image_path"])),
+            image_source=str(job.get("image_source") or "Approved Pi scan"),
+            image_source_url=job.get("image_source_url"),
         )
         update_reference_job(job_id, "done", DEFAULT_DATABASE_PATH)
     except Exception:
@@ -81,6 +95,10 @@ class AddCardRequest(BaseModel):
     language: str = Field(default="en", min_length=2, max_length=12)
 
 
+class OnlineCardRequest(BaseModel):
+    card_id: str = Field(min_length=1, max_length=80)
+
+
 def _safe_project_path(path_text: str) -> Path:
     path = Path(path_text)
     if not path.is_absolute():
@@ -100,13 +118,8 @@ def _manual_card_id(name: str, set_name: str, collector_number: str, language: s
 
 def _existing_card_id(fields: dict[str, str]) -> str:
     """Reuse a matching printing when a scanned card is already in the library."""
-    for card in load_card_library_records(DEFAULT_DATABASE_PATH):
-        if all(str(card[key]).strip().casefold() == fields[field].casefold() for key, field in (
-            ("name", "name"), ("set_name", "set_name"),
-            ("collector_number", "collector_number"), ("language", "language"),
-        )):
-            return str(card["card_id"])
-    return _manual_card_id(fields["name"], fields["set_name"], fields["collector_number"], fields["language"])
+    identity = tuple(fields[key] for key in ("name", "set_name", "collector_number", "language"))
+    return find_card_identity(*identity, DEFAULT_DATABASE_PATH) or _manual_card_id(*identity)
 
 
 def schedule_reference(scan_id: str, card_id: str, source_path: Path) -> dict[str, str]:
@@ -128,6 +141,59 @@ def schedule_reference(scan_id: str, card_id: str, source_path: Path) -> dict[st
     if status == "queued":
         reference_worker.submit(process_reference_job, job_id)
     return {"job_id": job_id, "index_status": status}
+
+
+@app.get("/api/online-cards")
+def search_online_cards(name: str) -> dict:
+    if len(name) > 100:
+        raise HTTPException(status_code=422, detail="Use a shorter card name.")
+    try:
+        return {"cards": tcgdex.search_cards(name)}
+    except (OSError, ValueError, URLError) as error:
+        raise HTTPException(status_code=503, detail="TCGdex is unavailable. You can still add a card manually.") from error
+
+
+@app.get("/api/online-cards/{card_id}")
+def online_card_details(card_id: str) -> dict:
+    try:
+        return tcgdex.card_details(card_id)
+    except (OSError, ValueError, KeyError, URLError) as error:
+        raise HTTPException(status_code=503, detail="Could not read this card from TCGdex.") from error
+
+
+@app.post("/api/online-cards")
+def import_online_card(request: OnlineCardRequest) -> dict:
+    """Save one selected online printing and prepare its reference locally."""
+    try:
+        card = tcgdex.card_details(request.card_id)
+        url = card["image_url"]
+        with urlopen(UrlRequest(url, headers={"User-Agent": "PokeScan-Lab/1.0"}), timeout=20) as response:
+            picture = response.read(12_000_001)
+            if response.geturl().split("/")[2] != "assets.tcgdex.net":
+                raise ValueError("Unexpected picture source")
+        if len(picture) > 12_000_000 or picture[:4] != b"RIFF" or picture[8:12] != b"WEBP":
+            raise ValueError("Unexpected picture format")
+        folder = PROJECT_ROOT / "data" / "card_references" / "tcgdex"
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(picture).hexdigest()
+        path = folder / f"{digest}.webp"
+        if not path.exists():
+            path.write_bytes(picture)
+        initialize_database(DEFAULT_DATABASE_PATH)
+        existing_id = _existing_card_id({"name": card["name"], "set_name": card["set"],
+                                       "collector_number": card["number"], "language": card["language"]})
+        card_id = request.card_id if existing_id.startswith("manual-") else existing_id
+        upsert_card_record(card_id=card_id, name=card["name"], set_name=card["set"],
+                           collector_number=card["number"], language=card["language"],
+                           reference_image_source="TCGdex", database_path=DEFAULT_DATABASE_PATH)
+        job_id = hashlib.sha256(f"tcgdex:{card_id}:{digest}".encode()).hexdigest()
+        status = queue_reference_job(job_id, card_id, path.relative_to(PROJECT_ROOT).as_posix(),
+                                     DEFAULT_DATABASE_PATH, "TCGdex", url)
+        if status == "queued":
+            reference_worker.submit(process_reference_job, job_id)
+        return {"card_name": card["name"], "card_id": card_id, "job_id": job_id, "index_status": status}
+    except (OSError, ValueError, KeyError, URLError) as error:
+        raise HTTPException(status_code=503, detail="That online card could not be saved. Check Wi-Fi or add it manually.") from error
 
 
 @app.get("/api/reference-jobs/{job_id}")
@@ -165,12 +231,32 @@ def health() -> dict[str, str]:
     return {"status": "ok", "message": "PokéScan Lab starter is running."}
 
 
+@app.get("/health/ready")
+def readiness() -> dict:
+    """Report local readiness without downloading anything or opening the camera."""
+    from pokescan.card_matching import MODEL_PATH, MODEL_SETTINGS, _sha256
+    from pokescan.storage import load_card_reference_records
+    import json
+    model_saved = MODEL_PATH.is_file()
+    records = []
+    if model_saved and DEFAULT_DATABASE_PATH.is_file():
+        settings_hash = hashlib.sha256(json.dumps(MODEL_SETTINGS, sort_keys=True).encode()).hexdigest()
+        records = load_card_reference_records(model_sha256=_sha256(MODEL_PATH),
+                                              settings_sha256=settings_hash,
+                                              database_path=DEFAULT_DATABASE_PATH)
+    ready = bool(records) and all(
+        r["vector_blob"] is not None and (PROJECT_ROOT / r["image_path"]).is_file() for r in records
+    )
+    return {"status": "ready" if ready else "setup_needed", "model_saved": model_saved,
+            "local_pictures": len(records)}
+
+
 @app.get("/api/cards")
 def list_local_cards() -> dict[str, object]:
     """Show saved card printings without downloading or starting the image model."""
     initialize_database(DEFAULT_DATABASE_PATH)
     try:
-        sync_reference_index(database_path=DEFAULT_DATABASE_PATH)
+        sync_local_libraries(database_path=DEFAULT_DATABASE_PATH)
     except (OSError, ValueError, KeyError) as error:
         raise HTTPException(
             status_code=503,
@@ -193,6 +279,23 @@ def show_card_reference_image(reference_id: str) -> FileResponse:
         media_type=mimetypes.guess_type(image_path.name)[0] or "application/octet-stream",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.get("/api/cards/{card_id}/references")
+def card_references(card_id: str) -> dict:
+    return {"references": list_card_references(card_id, DEFAULT_DATABASE_PATH)}
+
+
+@app.delete("/api/card-reference-images/{reference_id}")
+def remove_reference(reference_id: str) -> dict:
+    try:
+        removed = deactivate_reference(reference_id, DEFAULT_DATABASE_PATH)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if not removed:
+        raise HTTPException(status_code=404, detail="That saved example was not found.")
+    get_matcher().reload_cached_library()
+    return {"status": "removed"}
 
 
 @app.post("/api/scans/{scan_id}/selection")
@@ -223,6 +326,14 @@ def select_scan_card(scan_id: str, request: ScanSelectionRequest) -> dict[str, s
     if request.add_scan_as_reference:
         result.update(schedule_reference(scan_id, request.card_id, _safe_project_path(str(scan["cleaned_photo_path"]))))
     return result
+
+
+@app.get("/api/scans/{scan_id}")
+def get_saved_scan(scan_id: str) -> dict:
+    scan = load_scan_record(scan_id, DEFAULT_DATABASE_PATH)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="That saved scan was not found.")
+    return scan
 
 
 @app.post("/api/cards")
@@ -268,7 +379,30 @@ def add_card_from_scan(request: AddCardRequest) -> dict[str, str]:
 
 
 @app.post("/api/capture")
-def capture_photo() -> dict[str, object]:
+def capture_photo(printed_clues: bool = False) -> dict[str, object]:
+    if not capture_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="The camera is busy. Please wait and try again.")
+    started = time.perf_counter()
+    event_id = uuid4().hex
+    outcome = "success"
+    try:
+        result = _capture_photo(printed_clues)
+        if result.get("status") == "no_match":
+            outcome = "no_match"
+        return result
+    except HTTPException as error:
+        outcome = "camera_unavailable" if error.status_code == 503 and "camera" in str(error.detail).lower() else "scan_error"
+        raise
+    finally:
+        try:
+            record_scan_event(event_id, round((time.perf_counter() - started) * 1000, 1),
+                              outcome, DEFAULT_DATABASE_PATH)
+        except Exception:
+            logger.exception("Could not record scan timing")
+        capture_lock.release()
+
+
+def _capture_photo(printed_clues: bool) -> dict[str, object]:
     """Take a photo, save a cleaned copy, and return their local page links."""
     scan_id = uuid4().hex
     try:
@@ -290,7 +424,8 @@ def capture_photo() -> dict[str, object]:
             camera.close()
 
         original_image = read_image(ORIGINAL_PHOTO)
-        result = preprocess_card_image(original_image)
+        result = preprocess_card_image(original_image, include_detail=printed_clues)
+        quality = check_photo_quality(result.image, card_edge_found=result.card_edge_found)
         if not cv2.imwrite(str(CLEANED_PHOTO), result.image):
             raise OSError("The cleaned picture could not be saved.")
         scan_archive = PROJECT_ROOT / "data" / "scans"
@@ -312,17 +447,20 @@ def capture_photo() -> dict[str, object]:
 
     try:
         matcher = get_matcher()
-        matches = matcher.match_processed_image(result.image)
+        matches = matcher.match_processed_image(
+            result.image, detail_image=result.detail_image, use_printed_clues=printed_clues,
+        )
         save_scan_result(
             scan_id=scan_id,
             original_photo_path=archived_original.relative_to(PROJECT_ROOT).as_posix(),
             cleaned_photo_path=archived_cleaned.relative_to(PROJECT_ROOT).as_posix(),
             card_edge_found=result.card_edge_found,
-            matching_method="cosine similarity",
+            matching_method="cosine similarity with printed clues" if printed_clues else "cosine similarity",
             matching_version=str(matches.get("model") or "unknown"),
             reference_library_version=str(matches.get("reference_library_version") or "unknown"),
             matching_ms=float(matches.get("matching_ms") or 0),
             candidates=list(matches.get("guesses") or []),
+            printed_clues=matches.get("printed_clues"),
             database_path=DEFAULT_DATABASE_PATH,
         )
     except Exception as error:
@@ -332,13 +470,26 @@ def capture_photo() -> dict[str, object]:
         ) from error
 
     return {
+        "quality": quality,
+        "status": "matched" if matches["guesses"] else "no_match",
         "scan_id": scan_id,
         "message": message,
         "card_edge_found": result.card_edge_found,
-        "original_url": "/photos/original",
-        "cleaned_url": "/photos/cleaned",
+        "original_url": f"/api/scans/{scan_id}/photos/original",
+        "cleaned_url": f"/api/scans/{scan_id}/photos/cleaned",
         "matches": matches,
     }
+
+
+@app.get("/api/scans/{scan_id}/photos/{kind}")
+def show_saved_scan_photo(scan_id: str, kind: str) -> FileResponse:
+    if kind not in {"original", "cleaned"}:
+        raise HTTPException(status_code=404, detail="That photo was not found.")
+    scan = load_scan_record(scan_id, DEFAULT_DATABASE_PATH)
+    if scan is None:
+        raise HTTPException(status_code=404, detail="That scan was not found.")
+    path = _safe_project_path(str(scan[f"{kind}_photo_path"]))
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/photos/{photo_kind}")
