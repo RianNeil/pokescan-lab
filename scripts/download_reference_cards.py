@@ -43,7 +43,7 @@ def download_image(url: str, destination: Path) -> None:
     os.replace(temp_path, destination)
 
 
-def build_index(manifest_path: Path, output_path: Path) -> Path:
+def build_index(manifest_path: Path, output_path: Path, *, reuse_images: bool = False) -> Path:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     cards = manifest.get("cards")
     if not isinstance(cards, list) or not cards:
@@ -69,7 +69,8 @@ def build_index(manifest_path: Path, output_path: Path) -> Path:
         image_url = f"{image_base_url}/high.webp"
         image_path = image_dir / f"{card_id}.webp"
         try:
-            download_image(image_url, image_path)
+            if not reuse_images or not image_path.is_file():
+                download_image(image_url, image_path)
         except (HTTPError, URLError, TimeoutError) as error:
             raise RuntimeError(f"Could not download the image for {selection['name']} ({card_id}): {error}") from error
 

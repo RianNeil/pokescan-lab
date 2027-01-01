@@ -1124,6 +1124,9 @@
           </div>
 
           <div class="capture-card" id="capture-card">
+            <label style="display:block;padding:8px 16px;color:#27314a">
+              <input id="printed-clues" type="checkbox"> Try printed-number experiment
+            </label>
             <div class="capture-row">
               <div class="ready-copy" aria-live="polite">
                 <span class="ready-icon" id="ready-icon" aria-hidden="true">
@@ -1352,6 +1355,11 @@
             <h3 id="add-card-title">Add this scanned card</h3>
             <p id="add-card-instructions">Take a picture first, then enter the exact card printing details.</p>
           </div>
+          <div class="add-card-form">
+            <label>Find a card on TCGdex (internet needed)<input id="online-name" placeholder="Example: Eevee" maxlength="100"></label>
+            <button class="library-add-save" id="online-search" type="button">Search online</button>
+            <div id="online-results" role="status"></div>
+          </div>
           <form id="add-card-form" class="add-card-form">
             <label>Card name<input name="name" maxlength="200" required autocomplete="off" placeholder="Example: Kabuto"></label>
             <label>Set name<input name="set_name" maxlength="200" required autocomplete="off" placeholder="Example: Fossil"></label>
@@ -1385,6 +1393,47 @@
       const addCardForm = document.querySelector("#add-card-form");
       const addCardInstructions = document.querySelector("#add-card-instructions");
       const addCardFeedback = document.querySelector("#add-card-feedback");
+      document.querySelector("#online-search").addEventListener("click", async () => {
+        const results = document.querySelector("#online-results");
+        const name = document.querySelector("#online-name").value.trim();
+        results.replaceChildren();
+        if (name.length < 2) { results.textContent = "Enter at least two letters."; return; }
+        results.textContent = "Searching TCGdex…";
+        try {
+          const response = await fetch("/api/online-cards?name=" + encodeURIComponent(name));
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail);
+          results.replaceChildren();
+          if (!data.cards.length) results.textContent = "No cards found.";
+          for (const card of data.cards) {
+            const row = document.createElement("p");
+            const add = document.createElement("button");
+            add.type = "button";
+            add.className = "library-select-card";
+            add.textContent = "Check " + card.name + " · " + card.id;
+            add.addEventListener("click", async () => {
+              add.disabled = true;
+              try {
+                const details = await fetch("/api/online-cards/" + encodeURIComponent(card.id));
+                const printing = await details.json();
+                if (!details.ok) throw new Error(printing.detail);
+                if (!window.confirm("Save " + printing.name + " · " + printing.set + " · " + printing.number + "?")) {
+                  add.disabled = false; return;
+                }
+                const saved = await fetch("/api/online-cards", {
+                  method: "POST", headers: {"Content-Type": "application/json"},
+                  body: JSON.stringify({card_id: card.id})
+                });
+                const result = await saved.json();
+                if (!saved.ok) throw new Error(result.detail);
+                add.textContent = "Saved " + result.card_name;
+                if (result.job_id) void watchReference(result, selectionFeedback);
+              } catch (error) { add.disabled = false; add.textContent = error.message || "Could not save."; }
+            });
+            row.append(add); results.append(row);
+          }
+        } catch (error) { results.textContent = error.message || "Online search is unavailable."; }
+      });
       const scanActions = document.querySelector("#scan-actions");
       const selectionFeedback = document.querySelector("#selection-feedback");
       const librarySaveStatus = document.querySelector("#library-save-status");
@@ -1538,12 +1587,49 @@
           set.textContent = card.set_name;
           const details = document.createElement("p");
           details.className = "library-details";
-          details.textContent = `Card ${card.collector_number} · ${String(card.language || "en").toUpperCase()}`;
+          details.textContent = `Card ${card.collector_number} · ${String(card.language || "en").toUpperCase()} · ${card.card_id}`;
           const references = document.createElement("span");
           references.className = "library-reference-count";
           const count = Number(card.reference_count) || 1;
           references.textContent = `${count} saved ${count === 1 ? "picture" : "pictures"}`;
           info.append(name, set, details, references);
+          if (currentLibraryMode === "browse") {
+            const manage = document.createElement("button");
+            manage.type = "button";
+            manage.className = "library-select-card";
+            manage.textContent = "Manage pictures";
+            manage.addEventListener("click", async () => {
+              try {
+                const response = await fetch("/api/cards/" + encodeURIComponent(card.card_id) + "/references");
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.detail);
+                const list = document.createElement("div");
+                for (const ref of data.references) {
+                  const item = document.createElement("p");
+                  const image = document.createElement("img");
+                  image.src = "/api/card-reference-images/" + encodeURIComponent(ref.reference_id);
+                  image.alt = "Saved example";
+                  image.style.cssText = "width:70px;height:95px;object-fit:contain;vertical-align:middle";
+                  const remove = document.createElement("button");
+                  remove.type = "button";
+                  remove.textContent = "Remove example";
+                  remove.addEventListener("click", async () => {
+                    if (!window.confirm("Remove this example from matching? The card and scan history stay saved.")) return;
+                    try {
+                      const result = await fetch("/api/card-reference-images/" + encodeURIComponent(ref.reference_id), {method:"DELETE"});
+                      const body = await result.json();
+                      if (!result.ok) throw new Error(body.detail);
+                      await openLibrary("browse");
+                    } catch (error) { window.alert(error.message || "Could not remove this example."); }
+                  });
+                  item.append(image, document.createTextNode(" " + (ref.image_source || "Saved picture") + " "), remove);
+                  list.append(item);
+                }
+                manage.replaceWith(list);
+              } catch (error) { window.alert(error.message || "Could not open pictures."); }
+            });
+            info.append(manage);
+          }
           if (currentLibraryMode === "correct" && currentScanId) {
             const choose = document.createElement("button");
             choose.className = "library-select-card";
@@ -1804,7 +1890,8 @@
 
         try {
           // This page is served by the same Python app, so the Pi camera stays local.
-          const response = await fetch("/api/capture", { method: "POST" });
+          const useClues = document.querySelector("#printed-clues").checked;
+          const response = await fetch("/api/capture?printed_clues=" + useClues, { method: "POST" });
           const result = await response.json().catch(() => ({}));
           if (!response.ok) {
             if ([404, 405, 501].includes(response.status)) {
@@ -1835,7 +1922,15 @@
           scanMetaLabel.textContent = "Match time on this device";
           scanTime.textContent = Number.isFinite(time) ? `${time} ms` : "—";
           statusTitle.textContent = "Your picture is ready!";
-          statusMessage.textContent = result.message || "The Pi saved your picture and checked the card library.";
+          const hints = Array.isArray(result.quality?.hints) ? result.quality.hints : [];
+          if (useClues) {
+            const clue = result.matches?.printed_clues;
+            hints.push(clue?.available
+              ? "Printed number read: " + clue.number + "/" + clue.total + ". Check the set too."
+              : "Printed number unavailable. Showing visual guesses.");
+          }
+          statusMessage.textContent = (result.message || "The Pi saved your picture and checked the card library.")
+            + (hints.length ? " " + hints.join(" ") : "");
         } catch (error) {
           if (error.message === "matching") {
             statusTitle.textContent = "Your photo is safe";
