@@ -987,6 +987,20 @@
       .scan-action-button { font-size: .8rem; }
       .selection-feedback { margin: 10px 0 0; color: #176a4e; font-weight: 800; }
       .library-status { margin: 20px 24px; color: #4e5a72; font-weight: 700; }
+      .library-save-status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin: 12px 22px;
+        padding: 12px;
+        border: 1px solid #97cce0;
+        border-radius: 10px;
+        background: #eaf9ff;
+        color: #175d8a;
+        font-weight: 750;
+      }
+      .library-save-status .library-select-card { width: auto; margin: 0; }
       .library-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
@@ -1348,6 +1362,10 @@
           </form>
         </section>
         <p class="library-status" id="library-status" role="status">Opening the saved cards…</p>
+        <div class="library-save-status" id="library-save-status" role="status" hidden>
+          <span id="library-save-message"></span>
+          <button class="library-select-card" id="retry-picture" type="button" hidden>Retry picture preparation</button>
+        </div>
         <div class="library-grid" id="library-cards" aria-live="polite"></div>
       </div>
     </dialog>
@@ -1369,6 +1387,10 @@
       const addCardFeedback = document.querySelector("#add-card-feedback");
       const scanActions = document.querySelector("#scan-actions");
       const selectionFeedback = document.querySelector("#selection-feedback");
+      const librarySaveStatus = document.querySelector("#library-save-status");
+      const librarySaveMessage = document.querySelector("#library-save-message");
+      const retryPicture = document.querySelector("#retry-picture");
+      let retryJobId = null;
       const statusTitle = document.querySelector("#status-title");
       const statusMessage = document.querySelector("#status-message");
       const errorCard = document.querySelector("#error-card");
@@ -1419,6 +1441,63 @@
         if (!response.ok) throw new Error(result.detail || "That choice could not be saved.");
         return result;
       }
+
+      async function watchReference(result, feedback) {
+        if (!result.job_id) return;
+        librarySaveStatus.hidden = false;
+        retryPicture.hidden = true;
+        retryJobId = result.job_id;
+        const report = (message) => {
+          feedback.hidden = false;
+          feedback.textContent = message;
+          librarySaveMessage.textContent = message;
+        };
+        let status = result.index_status;
+        const deadline = Date.now() + 120000;
+        while (status === "queued" || status === "running") {
+          report("Card saved. Preparing its picture for future scans…");
+          if (Date.now() >= deadline) {
+            report("Card saved. Picture preparation is still running.");
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          try {
+            const response = await fetch(`/api/reference-jobs/${encodeURIComponent(result.job_id)}`, { cache: "no-store" });
+            if (!response.ok) throw new Error();
+            status = (await response.json()).index_status;
+          } catch {
+            report("Card saved. Picture status is temporarily unavailable.");
+            return;
+          }
+        }
+        report(status === "done"
+          ? `${result.card_name} is ready in the local library.`
+          : "Card details were saved, but the picture could not be prepared.");
+        retryPicture.hidden = status !== "failed";
+        if (status === "done" && libraryDialog.open && currentLibraryMode === "browse") {
+          try {
+            const response = await fetch("/api/cards", { cache: "no-store" });
+            if (response.ok) renderLibrary((await response.json()).cards || []);
+          } catch { /* The saved card can still be viewed when the library is reopened. */ }
+        }
+      }
+
+      retryPicture.addEventListener("click", async () => {
+        if (!retryJobId) return;
+        retryPicture.disabled = true;
+        try {
+          const response = await fetch(`/api/reference-jobs/${encodeURIComponent(retryJobId)}/retry`, { method: "POST" });
+          if (!response.ok) throw new Error();
+          const result = await response.json();
+          await watchReference({ ...result, card_name: "Card" }, selectionFeedback);
+          if (result.index_status === "done" || retryPicture.hidden) await openLibrary("browse");
+        } catch {
+          librarySaveMessage.textContent = "Could not retry picture preparation. Please try again.";
+          retryPicture.hidden = false;
+        } finally {
+          retryPicture.disabled = false;
+        }
+      });
 
       function renderLibrary(cards) {
         libraryCards.replaceChildren();
@@ -1480,6 +1559,7 @@
                   ? `${saved.status === "confirmed" ? "Confirmed" : "Corrected to"} ${saved.card_name} and saved this picture as an example.`
                   : `${saved.status === "confirmed" ? "Confirmed" : "Correction saved:"} ${saved.card_name}.`;
                 libraryDialog.close();
+                if (saved.job_id) void watchReference(saved, selectionFeedback);
               } catch (error) {
                 choose.disabled = false;
                 choose.textContent = "Use this card";
@@ -1543,10 +1623,15 @@
           const result = await response.json().catch(() => ({}));
           if (!response.ok) throw new Error(result.detail || "The card could not be saved.");
           addCardFeedback.hidden = false;
-          addCardFeedback.textContent = `${result.card_name} is saved in the local library with this picture as an example.`;
+          addCardFeedback.textContent = `${result.card_name} was saved.`;
           currentLibraryMode = "browse";
           correctionReference.hidden = true;
           await openLibrary("browse");
+          selectionFeedback.hidden = false;
+          selectionFeedback.textContent = `${result.card_name} was saved.`;
+          addCardPanel.hidden = true;
+          addCardForm.reset();
+          void watchReference(result, selectionFeedback);
         } catch (error) {
           addCardFeedback.hidden = false;
           addCardFeedback.textContent = error.message || "The card could not be saved. Try again.";

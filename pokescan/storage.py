@@ -11,7 +11,7 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATABASE_PATH = PROJECT_ROOT / "data" / "pokescan.sqlite3"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS cards (
@@ -79,6 +79,14 @@ CREATE TABLE IF NOT EXISTS scan_candidates (
     UNIQUE (scan_id, card_id)
 );
 
+CREATE TABLE IF NOT EXISTS reference_jobs (
+    job_id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(card_id) ON DELETE RESTRICT,
+    image_path TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS scans_captured_at_idx ON scans(captured_at);
 CREATE INDEX IF NOT EXISTS scan_candidates_card_id_idx ON scan_candidates(card_id);
 CREATE INDEX IF NOT EXISTS card_reference_images_active_idx
@@ -109,8 +117,7 @@ def initialize_database(database_path: Path = DEFAULT_DATABASE_PATH) -> None:
                 f"(version {SCHEMA_VERSION})."
             )
 
-        # Version 2 only adds tables and an index, so SQLite's IF NOT EXISTS
-        # statements safely upgrade version 1 databases without changing scans.
+        # New tables are additive, so existing scans and references are preserved.
         connection.executescript(_SCHEMA_SQL)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
@@ -297,6 +304,109 @@ def get_active_card_reference_path(
             (reference_id,),
         ).fetchone()
         return str(row["image_path"]) if row else None
+    finally:
+        connection.close()
+
+
+def queue_reference_job(job_id: str, card_id: str, image_path: str, database_path: Path) -> str:
+    """Queue an approved picture once, allowing failed jobs to be retried."""
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        connection.execute(
+            """
+            INSERT INTO reference_jobs (job_id, card_id, image_path, status, updated_at)
+            VALUES (?, ?, ?, 'queued', ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                status = CASE WHEN reference_jobs.status = 'failed' THEN 'queued' ELSE reference_jobs.status END,
+                updated_at = excluded.updated_at
+            """,
+            (job_id, card_id, image_path, datetime.now(timezone.utc).isoformat()),
+        )
+        connection.commit()
+        return str(connection.execute("SELECT status FROM reference_jobs WHERE job_id = ?", (job_id,)).fetchone()[0])
+    finally:
+        connection.close()
+
+
+def load_reference_job(job_id: str, database_path: Path) -> dict[str, Any] | None:
+    connection = connect_database(database_path)
+    try:
+        row = connection.execute("SELECT * FROM reference_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        connection.close()
+
+
+def update_reference_job(job_id: str, status: str, database_path: Path) -> None:
+    connection = connect_database(database_path)
+    try:
+        connection.execute(
+            "UPDATE reference_jobs SET status = ?, updated_at = ? WHERE job_id = ?",
+            (status, datetime.now(timezone.utc).isoformat(), job_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def claim_reference_job(job_id: str, database_path: Path) -> bool:
+    connection = connect_database(database_path)
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE reference_jobs SET status='running', updated_at=? WHERE job_id=? AND status='queued'",
+                (datetime.now(timezone.utc).isoformat(), job_id),
+            )
+        return cursor.rowcount == 1
+    finally:
+        connection.close()
+
+
+def save_reference_with_embedding(
+    *, card_id: str, image_path: str, image_sha256: str, image_source: str,
+    image_source_url: str | None, model_name: str, model_sha256: str,
+    settings_sha256: str, vector_size: int, vector_blob: bytes, database_path: Path,
+) -> str:
+    """Save a reference and its vector together so an interrupted save stays usable."""
+    reference_id = hashlib.sha256(f"{card_id}:{image_sha256}".encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc).isoformat()
+    connection = connect_database(database_path)
+    try:
+        with connection:
+            connection.execute(
+                """INSERT INTO card_reference_images
+                   (reference_id, card_id, image_path, image_source, image_source_url, image_sha256, added_at, is_active)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                   ON CONFLICT(card_id, image_sha256) DO UPDATE SET
+                   image_path=excluded.image_path, image_source=excluded.image_source,
+                   image_source_url=excluded.image_source_url, is_active=1""",
+                (reference_id, card_id, image_path, image_source, image_source_url, image_sha256, now),
+            )
+            connection.execute(
+                """INSERT INTO card_embeddings
+                   (reference_id, model_name, model_sha256, settings_sha256, vector_size, vector_blob, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(reference_id, model_sha256, settings_sha256) DO UPDATE SET
+                   model_name=excluded.model_name, vector_size=excluded.vector_size,
+                   vector_blob=excluded.vector_blob, created_at=excluded.created_at""",
+                (reference_id, model_name, model_sha256, settings_sha256, vector_size,
+                 sqlite3.Binary(vector_blob), now),
+            )
+        return reference_id
+    finally:
+        connection.close()
+
+
+def pending_reference_jobs(database_path: Path) -> list[str]:
+    initialize_database(database_path)
+    connection = connect_database(database_path)
+    try:
+        with connection:
+            connection.execute("UPDATE reference_jobs SET status='queued' WHERE status='running'")
+            return [str(row[0]) for row in connection.execute(
+                "SELECT job_id FROM reference_jobs WHERE status='queued'"
+            )]
     finally:
         connection.close()
 

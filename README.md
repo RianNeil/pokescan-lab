@@ -66,6 +66,8 @@ python -m pokescan
 
 Leave that Terminal window open. In the Pi's web browser, open <http://127.0.0.1:8000>. Put one card in front of the camera and click **Take picture**. The page shows the camera photo, the cleaned-up copy, and up to three card guesses with similarity scores. Confirm the best guess, correct it by choosing a saved printing, or open **Local card library**. After taking a picture, **Add scanned card** lets Ezra enter the exact printing details and save the current picture as a local example. Click **Take picture** again to scan another card. To stop the app, go back to Terminal and press Control-C.
 
+After saving, the Pi prepares the picture for matching in the background. The library shows the preparation status and offers a retry if it fails. A new card appears in the library when its picture is ready. Pending preparation resumes when the app restarts.
+
 The design preview at `design/tow-54-scanner-mockup.html` is only a drawing. The working screen is the matching PokéScan page served by the Python app at `http://127.0.0.1:8000/`. On a Mac, the screen can open, but the real camera button works only when the app is running on the Pi.
 
 The current original stays in `test-images/test-card.jpg`; the current cleaned copy stays in `data/preprocessed/test-card-cleaned.jpg`. Scan history and added card pictures are kept under `data/scans/` and `data/card_references/`. These local image folders and the SQLite database are ignored by Git, so the photos stay on the Pi.

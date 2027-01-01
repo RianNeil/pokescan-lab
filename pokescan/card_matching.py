@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -25,6 +26,7 @@ from pokescan.storage import (
     load_card_reference_records,
     register_card_reference,
     save_card_reference_embedding,
+    save_reference_with_embedding,
     upsert_card_record,
 )
 
@@ -138,6 +140,8 @@ class CardMatcher:
 
         self.index_path = index_path
         self.database_path = database_path
+        self._library_lock = threading.Lock()
+        self._index_lock = threading.Lock()
         self.model_path = _get_model(model_path)
         self.model_sha256 = _sha256(self.model_path)
         self.settings_sha256 = hashlib.sha256(
@@ -302,29 +306,49 @@ class CardMatcher:
         image_path = image_path.resolve()
         if not image_path.is_file():
             raise FileNotFoundError(f"The reference picture was not found: {image_path}")
-        image_sha256 = _sha256(image_path)
-        reference_id = register_card_reference(
-            card_id=card_id,
-            image_path=self._stored_path(image_path),
-            image_sha256=image_sha256,
-            image_source=image_source,
-            image_source_url=image_source_url,
-            database_path=self.database_path,
-        )
-        image = read_image(image_path)
-        cleaned = preprocess_card_image(image, detect_card=False).image
-        vector = self._embed(cleaned).astype("<f4", copy=False)
-        save_card_reference_embedding(
-            reference_id=reference_id,
-            model_name=MODEL_NAME,
-            model_sha256=self.model_sha256,
-            settings_sha256=self.settings_sha256,
-            vector_size=int(vector.size),
-            vector_blob=vector.tobytes(),
-            database_path=self.database_path,
-        )
-        self.refresh_reference_library()
+        with self._index_lock:
+            image_sha256 = _sha256(image_path)
+            image = read_image(image_path)
+            cleaned = preprocess_card_image(image, detect_card=False).image
+            vector = self._embed(cleaned).astype("<f4", copy=False)
+            reference = {
+                "card_id": card_id, "image_path": self._stored_path(image_path),
+                "image_source": image_source, "image_source_url": image_source_url,
+                "image_sha256": image_sha256,
+            }
+            reference_id = save_reference_with_embedding(
+                **reference, model_name=MODEL_NAME, model_sha256=self.model_sha256,
+                settings_sha256=self.settings_sha256, vector_size=int(vector.size),
+                vector_blob=vector.tobytes(), database_path=self.database_path,
+            )
+            # Reload cached vectors only. Avoid reprocessing every picture or syncing downloads.
+            self._reload_cached_library()
         return reference_id
+
+    def _reload_cached_library(self) -> None:
+        records = load_card_reference_records(
+            model_sha256=self.model_sha256, settings_sha256=self.settings_sha256,
+            database_path=self.database_path,
+        )
+        references = []
+        vectors = []
+        for record in records:
+            if record["vector_blob"] is None:
+                continue
+            vector = np.frombuffer(record["vector_blob"], dtype="<f4")
+            if vector.size != VECTOR_SIZE or not np.isfinite(vector).all():
+                raise ValueError("A saved picture vector is invalid.")
+            references.append(record)
+            vectors.append(vector)
+        if not vectors:
+            raise ValueError("No indexed card pictures are available.")
+        version = hashlib.sha256("\n".join(
+            f"{r['reference_id']}:{r['image_sha256']}" for r in references
+        ).encode("utf-8")).hexdigest()[:16]
+        with self._library_lock:
+            self.references = references
+            self.reference_vectors = np.vstack(vectors).astype(np.float32, copy=False)
+            self.reference_library_version = version
 
     def match_processed_image(self, image: np.ndarray, *, limit: int = 3) -> dict[str, Any]:
         """Rank an already-cleaned OpenCV image. Scores are cosine similarity."""
@@ -334,9 +358,11 @@ class CardMatcher:
             self.refresh_reference_library()
         started = time.perf_counter()
         query_embedding = self._embed(image)
-        scores = self.reference_vectors @ query_embedding
+        with self._library_lock:
+            references, vectors, version = self.references, self.reference_vectors, self.reference_library_version
+        scores = vectors @ query_embedding
         best_by_card: dict[str, dict[str, Any]] = {}
-        for reference, score_value in zip(self.references, scores, strict=True):
+        for reference, score_value in zip(references, scores, strict=True):
             card_id = str(reference["card_id"])
             score = float(score_value)
             if card_id in best_by_card and score <= best_by_card[card_id]["score"]:
@@ -354,7 +380,7 @@ class CardMatcher:
         return {
             "model": MODEL_NAME,
             "similarity": MODEL_SETTINGS["similarity"],
-            "reference_library_version": self.reference_library_version,
+            "reference_library_version": version,
             "matching_ms": round((time.perf_counter() - started) * 1000, 1),
             "guesses": results[: min(limit, 3)],
         }
@@ -367,11 +393,13 @@ class CardMatcher:
 
 
 _default_matcher: CardMatcher | None = None
+_matcher_lock = threading.Lock()
 
 
 def get_matcher() -> CardMatcher:
     """Load the model and local card-reference vectors once per app process."""
     global _default_matcher
-    if _default_matcher is None:
-        _default_matcher = CardMatcher()
+    with _matcher_lock:
+        if _default_matcher is None:
+            _default_matcher = CardMatcher()
     return _default_matcher
